@@ -30,7 +30,7 @@ TECHNICAL SKILLS:
 
 PROJECTS:
 1. Youth Skill Development & Internship Finder Platform (Full Stack Web Application)
-   - Built with React, TypeScript, Tailwind CSS, Express backend, and Gemini AI.
+   - Built with React, TypeScript, Tailwind CSS, Express backend, and automated evaluation.
    - Designed interactive skill-gap analysis engine and Kanban pipeline tracker.
    - Enabled intelligent opportunity filtering across metro corridors and remote teams.
 
@@ -109,7 +109,7 @@ EDUCATION:
               AI Resume & ATS Optimization Engine
             </h1>
             <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 font-semibold">
-              Future Extension Module (Synopsis 1.2)
+              ATS Optimization Module
             </span>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">

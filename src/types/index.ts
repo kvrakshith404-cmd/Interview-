@@ -12,6 +12,10 @@ export interface UserProfile {
   id: string;
   name: string;
   email: string;
+  profession?: string;
+  phone?: string;
+  lookingFor?: string[];
+  onboardingCompleted?: boolean;
   headline?: string; // LinkedIn style headline
   avatarUrl?: string;
   bannerUrl?: string;
@@ -30,11 +34,66 @@ export interface UserProfile {
   bio: string;
   githubUrl?: string;
   linkedinUrl?: string;
+  password?: string;
+}
+
+export type MockInterviewStage = 'resume' | 'aptitude' | 'coding' | 'interview';
+
+export interface AptitudeQuestion {
+  id: string;
+  category: 'Quantitative' | 'Logical Reasoning' | 'Verbal Ability';
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
+export interface CodingTestCase {
+  input: string;
+  expectedOutput: string;
+}
+
+export interface CodingProblem {
+  id: string;
+  title: string;
+  difficulty: 'Easy' | 'Logic';
+  description: string;
+  constraints: string[];
+  examples: Array<{ input: string; output: string; explanation?: string }>;
+  testCases: CodingTestCase[];
+  starterCode: Record<'Python' | 'JavaScript' | 'Java' | 'C++', string>;
+}
+
+export interface CodingTestCaseResult {
+  input: string;
+  expectedOutput: string;
+  actualOutput: string;
+  passed: boolean;
+}
+
+export interface CodingEvaluationResult {
+  compiled: boolean;
+  allPassed: boolean;
+  passedCount: number;
+  totalCount: number;
+  runtimeMs: number;
+  stdout: string;
+  errorMessage?: string;
+  testResults: CodingTestCaseResult[];
+  complexity: string;
+  feedback: string;
 }
 
 export interface VideoMockQuestion {
   id: string;
-  type: 'Technical Viva' | 'System Architecture' | 'Coding Logic' | 'Behavioral HR';
+  type:
+    | 'Self Introduction'
+    | 'Resume Deep-Dive'
+    | 'Technical Viva'
+    | 'System Architecture'
+    | 'Coding Logic'
+    | 'Behavioral HR'
+    | 'HR Closing & Fit';
   question: string;
   contextHint: string;
   expectedKeywords: string[];
@@ -100,6 +159,7 @@ export interface LearningResource {
   level: 'Beginner' | 'Intermediate' | 'Advanced';
   duration: string;
   url: string;
+  videoUrl?: string;
   isFree: boolean;
   rating: number;
   certificateOffered: boolean;

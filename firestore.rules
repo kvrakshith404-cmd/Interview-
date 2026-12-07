@@ -1,0 +1,144 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'name',
+        'email',
+        'profession',
+        'lookingFor',
+        'skills',
+        'onboardingCompleted',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'name',
+        'email',
+        'profession',
+        'phone',
+        'avatarUrl',
+        'headline',
+        'targetRole',
+        'location',
+        'college',
+        'educationLevel',
+        'branch',
+        'graduationYear',
+        'bio',
+        'githubUrl',
+        'linkedinUrl',
+        'lookingFor',
+        'skills',
+        'onboardingCompleted',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.uid == request.auth.uid
+      && data.uid == userId
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && data.profession is string && data.profession.size() <= 100
+      && isOptionalString(data, 'phone', 32)
+      && isOptionalString(data, 'avatarUrl', 200000)
+      && isOptionalString(data, 'headline', 200)
+      && isOptionalString(data, 'targetRole', 120)
+      && isOptionalString(data, 'location', 120)
+      && isOptionalString(data, 'college', 160)
+      && isOptionalString(data, 'educationLevel', 80)
+      && isOptionalString(data, 'branch', 120)
+      && isOptionalString(data, 'graduationYear', 16)
+      && isOptionalString(data, 'bio', 1000)
+      && isOptionalString(data, 'githubUrl', 300)
+      && isOptionalString(data, 'linkedinUrl', 300)
+      && data.lookingFor is list
+      && data.lookingFor.size() <= 10
+      && (data.lookingFor.size() == 0 || (data.lookingFor[0] is string && data.lookingFor[0].size() <= 80))
+      && data.skills is list
+      && data.skills.size() <= 40
+      && (data.skills.size() == 0 || data.skills[0] is map)
+      && data.onboardingCompleted is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'email',
+          'profession',
+          'phone',
+          'avatarUrl',
+          'headline',
+          'targetRole',
+          'location',
+          'college',
+          'educationLevel',
+          'branch',
+          'graduationYear',
+          'bio',
+          'githubUrl',
+          'linkedinUrl',
+          'lookingFor',
+          'skills',
+          'onboardingCompleted',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+  }
+}

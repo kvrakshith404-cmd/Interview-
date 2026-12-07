@@ -6,105 +6,151 @@
 import React from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { Navbar } from './components/Navbar';
+import { BottomNav } from './components/BottomNav';
 import { DashboardTab } from './components/DashboardTab';
 import { OpportunitiesTab } from './components/OpportunitiesTab';
 import { SkillGapTab } from './components/SkillGapTab';
 import { LearningResourcesTab } from './components/LearningResourcesTab';
 import { ApplicationTrackerTab } from './components/ApplicationTrackerTab';
-import { AIResumeAnalyzerTab } from './components/AIResumeAnalyzerTab';
-import { VideoMockInterviewRoom } from './components/VideoMockInterviewRoom';
+import { MockInterviewTab } from './components/MockInterviewTab';
+import { ProfileTab } from './components/ProfileTab';
 import { OpportunityDetailModal } from './components/OpportunityDetailModal';
 import { AIInterviewPrepModal } from './components/AIInterviewPrepModal';
-import { SynopsisModal } from './components/SynopsisModal';
-import { AuthModal } from './components/AuthModal';
-import { GraduationCap, Heart, Info, ArrowUpRight } from 'lucide-react';
+import { AuthGate } from './components/AuthGate';
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class ErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  ErrorBoundaryState
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { hasError: true, message: error?.message || 'Unexpected application error' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6 font-sans">
+          <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-3 shadow-sm">
+            <h1 className="text-lg font-bold text-slate-900 dark:text-white">
+              Something went wrong
+            </h1>
+            <p className="text-xs text-slate-600 dark:text-slate-400 break-words">
+              {this.state.message}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-xl cursor-pointer transition"
+            >
+              Reload Application
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const MainContent: React.FC = () => {
-  const { activeTab, setActiveTab, setIsSynopsisOpen } = useApp();
+  const { isSignedIn, needsOnboarding, activeTab, setActiveTab } = useApp();
+
+  if (!isSignedIn || needsOnboarding) {
+    return <AuthGate />;
+  }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200 pb-16 sm:pb-18">
       <Navbar />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6">
         {activeTab === 'dashboard' && <DashboardTab />}
         {activeTab === 'opportunities' && <OpportunitiesTab />}
-        {activeTab === 'skillgap' && <SkillGapTab />}
         {activeTab === 'learning' && <LearningResourcesTab />}
+        {activeTab === 'skillgap' && <SkillGapTab />}
         {activeTab === 'applications' && <ApplicationTrackerTab />}
-        {activeTab === 'resume' && <AIResumeAnalyzerTab />}
+        {activeTab === 'mock-interview' && <MockInterviewTab />}
+        {activeTab === 'profile' && <ProfileTab />}
       </main>
 
-      {/* Global Modals & AI Video Mock Room */}
-      <VideoMockInterviewRoom />
+      {/* Global Modals */}
       <OpportunityDetailModal />
       <AIInterviewPrepModal />
-      <SynopsisModal />
-      <AuthModal />
 
       {/* Universal Footer */}
       <footer className="mt-auto bg-slate-900 border-t border-slate-800 text-slate-400 py-8 px-4 sm:px-6 lg:px-8 text-xs">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6">
           <div className="space-y-1.5 text-center md:text-left">
             <div className="flex items-center justify-center md:justify-start gap-2">
-              <GraduationCap className="w-4 h-4 text-blue-400" />
+              <img
+                src="/assets/aistudio/image_f2ed3502.png"
+                alt="वृत्ति Siddhi logo"
+                className="w-6 h-6 rounded-full object-cover shrink-0"
+              />
               <span className="font-bold text-slate-200 text-sm">
-                Youth Skill Development & Internship Finder
+                वृत्ति Siddhi · Career & Internship Network
               </span>
             </div>
             <p className="text-slate-400 text-xs max-w-xl">
-              A unified, accessible platform bridging education and the workforce through AI-guided skill-gap analysis, curated free learning resources, and centralized opportunity tracking for all youth.
-            </p>
-            <p className="text-[11px] text-slate-500">
-              Open to students from all universities, colleges, polytechnics, and self-taught learners nationwide.
+              A unified platform bridging education and industry through AI skill-gap roadmaps, curated learning resources, application tracking, and multi-stage mock interview preparation.
             </p>
           </div>
 
           <div className="flex flex-col items-center md:items-end gap-2 text-center md:text-right">
             <div className="flex flex-wrap items-center justify-center gap-3 text-slate-300">
               <button
+                type="button"
                 onClick={() => setActiveTab('opportunities')}
                 className="hover:text-blue-400 transition cursor-pointer"
               >
-                Opportunities Directory
+                Opportunities
               </button>
-              <span>•</span>
+              <span>·</span>
               <button
+                type="button"
                 onClick={() => setActiveTab('skillgap')}
                 className="hover:text-blue-400 transition cursor-pointer"
               >
-                AI Skill-Gap
+                Skill Gap
               </button>
-              <span>•</span>
+              <span>·</span>
               <button
-                onClick={() => setActiveTab('learning')}
+                type="button"
+                onClick={() => setActiveTab('mock-interview')}
                 className="hover:text-blue-400 transition cursor-pointer"
               >
-                Learning Hub
-              </button>
-              <span>•</span>
-              <button
-                onClick={() => setIsSynopsisOpen(true)}
-                className="hover:text-amber-400 transition font-medium flex items-center gap-1 cursor-pointer text-slate-300"
-              >
-                <Info className="w-3.5 h-3.5 text-amber-400" />
-                <span>Academic Reference / Synopsis</span>
+                Mock Interview
               </button>
             </div>
             <p className="text-[11px] text-slate-500">
-              Inspired by VTU Academic Research • Open Source Career Advancement
+              Open Career & Skill Development Platform
             </p>
           </div>
         </div>
       </footer>
+
+      {/* Amazon-Style Persistent Bottom Navigation */}
+      <BottomNav />
     </div>
   );
 };
 
 export default function App() {
   return (
-    <AppProvider>
-      <MainContent />
-    </AppProvider>
+    <ErrorBoundary>
+      <AppProvider>
+        <MainContent />
+      </AppProvider>
+    </ErrorBoundary>
   );
 }

@@ -1,187 +1,157 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import {
-  Compass,
-  Briefcase,
-  Target,
-  BookOpen,
-  CheckSquare,
-  FileText,
   Bell,
-  User,
-  GraduationCap,
-  Sparkles,
   ChevronDown,
-  Info,
-  ExternalLink,
-  Video,
   LogOut,
-  UserPlus,
-  Plus,
   Search,
+  User,
+  Video,
+  X,
 } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
   const {
     user,
-    activeTab,
     setActiveTab,
-    applications,
     notifications,
+    markNotificationRead,
     markAllNotificationsRead,
-    setIsSynopsisOpen,
-    setIsAuthModalOpen,
-    startVideoMockInterview,
+    openMockInterviewStage,
     signOut,
-    isSignedIn,
+    searchQuery,
+    setSearchQuery,
   } = useApp();
 
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
 
-  const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
-  const activeApplicationsCount = applications.filter((a) => a.status !== 'Saved' && a.status !== 'Rejected').length;
+  const notificationsRef = useRef<HTMLDivElement>(null);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
 
-  const navItems = [
-    { id: 'dashboard', label: 'Home', icon: Compass },
-    { id: 'opportunities', label: 'Opportunities', icon: Briefcase },
-    { id: 'skillgap', label: 'Skill-Gap AI', icon: Target },
-    { id: 'videomock', label: 'Video Mock Prep', icon: Video, highlight: true },
-    { id: 'learning', label: 'Learning', icon: BookOpen },
-    {
-      id: 'applications',
-      label: 'Applications',
-      icon: CheckSquare,
-      badge: activeApplicationsCount > 0 ? activeApplicationsCount : undefined,
-    },
-    { id: 'resume', label: 'Resume ATS', icon: FileText },
-  ];
+  useEffect(() => {
+    if (!showNotifications && !showProfileMenu) return;
+
+    const handleOutsideClick = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node | null;
+      if (
+        showNotifications &&
+        notificationsRef.current &&
+        target &&
+        !notificationsRef.current.contains(target)
+      ) {
+        setShowNotifications(false);
+      }
+      if (
+        showProfileMenu &&
+        profileMenuRef.current &&
+        target &&
+        !profileMenuRef.current.contains(target)
+      ) {
+        setShowProfileMenu(false);
+      }
+    };
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowNotifications(false);
+        setShowProfileMenu(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('touchstart', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('touchstart', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [showNotifications, showProfileMenu]);
+
+  const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setActiveTab('opportunities');
+  };
 
   return (
-    <header className="sticky top-0 z-40 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 shadow-xs">
-      {/* Top Banner */}
-      <div className="bg-slate-900 text-slate-300 px-4 py-1.5 text-xs border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center px-2 py-0.5 rounded font-bold text-[10px] bg-blue-600 text-white">
-            in
-          </span>
-          <span className="font-semibold text-slate-200">
-            SkillBridge • Youth Professional & Internship Network
-          </span>
-          <span className="hidden sm:inline text-slate-400">
-            • AI Skill-Gap Roadmaps & Video Convocation Mock Preparation
-          </span>
-        </div>
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => setIsSynopsisOpen(true)}
-            className="flex items-center gap-1.5 text-slate-400 hover:text-amber-300 transition text-[11px] cursor-pointer"
-          >
-            <Info className="w-3.5 h-3.5 text-amber-400" />
-            <span>Academic Reference & Project Synopsis</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Main Navigation Bar */}
+    <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-16 gap-4">
-          {/* Brand Logo */}
-          <div
-            className="flex items-center gap-2.5 cursor-pointer shrink-0"
+        <div className="flex items-center justify-between h-14 gap-4 sm:gap-8">
+          {/* Zone 1: Brand Wordmark */}
+          <button
+            type="button"
             onClick={() => setActiveTab('dashboard')}
+            className="flex items-center gap-2.5 cursor-pointer shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-lg"
           >
-            <div className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center font-black text-xl text-white tracking-tighter shadow-sm">
-              in
-            </div>
-            <div className="hidden sm:block">
-              <span className="font-bold text-base tracking-tight text-slate-900 dark:text-white flex items-center gap-1.5">
-                YouthSkill
-                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
-                  PRO
-                </span>
-              </span>
-            </div>
-          </div>
+            <img
+              src="/assets/aistudio/image_f2ed3502.png"
+              alt="वृत्ति Siddhi logo"
+              className="w-8 h-8 rounded-full object-cover shrink-0 shadow-xs"
+            />
+            <span className="font-bold text-base tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+              वृत्ति Siddhi
+            </span>
+          </button>
 
-          {/* Center Navigation Links (LinkedIn Style Icons + Labels) */}
-          <nav className="hidden md:flex items-center gap-1 lg:gap-2">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => {
-                    if (item.id === 'videomock') {
-                      startVideoMockInterview();
-                    } else {
-                      setActiveTab(item.id);
-                    }
-                  }}
-                  className={`relative flex flex-col items-center justify-center px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer min-w-[64px] ${
-                    isActive
-                      ? 'text-blue-600 dark:text-blue-400 font-semibold border-b-2 border-blue-600'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                  }`}
-                >
-                  <div className="relative">
-                    <Icon className={`w-5 h-5 ${item.highlight ? 'text-rose-500 animate-pulse' : ''}`} />
-                    {item.badge !== undefined && (
-                      <span className="absolute -top-1 -right-2 bg-blue-600 text-white text-[9px] font-bold px-1.5 py-0.2 rounded-full">
-                        {item.badge}
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-[11px] mt-0.5 tracking-tight">{item.label}</span>
-                  {item.highlight && (
-                    <span className="absolute -top-1 right-0 text-[8px] font-extrabold uppercase px-1 rounded bg-rose-500 text-white">
-                      LIVE
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Right Header: Video Mock Button + Account Holder Profile */}
-          <div className="flex items-center gap-3 shrink-0">
-            {/* Quick Button to Launch Video Mock Interview */}
-            <button
-              onClick={() => startVideoMockInterview()}
-              className="hidden sm:flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-bold shadow-sm transition cursor-pointer"
-            >
-              <Video className="w-3.5 h-3.5" />
-              <span>Video Mock Prep</span>
-            </button>
-
-            {/* Notifications Bell */}
+          {/* Zone 2: Quick Search Bar */}
+          <form onSubmit={handleSearchSubmit} className="flex-1 max-w-md hidden sm:block">
             <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search internships, skills, or companies..."
+                className="w-full pl-9 pr-8 py-1.5 text-xs bg-slate-100 dark:bg-slate-800 border border-transparent focus:border-blue-500 focus:bg-white dark:focus:bg-slate-900 rounded-lg text-slate-900 dark:text-white placeholder-slate-500 focus:outline-none transition"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </form>
+
+          {/* Zone 3: Primary Actions (Notifications, Account Holder) */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {/* Notifications Bell */}
+            <div ref={notificationsRef} className="relative">
               <button
+                type="button"
                 onClick={() => {
                   setShowNotifications(!showNotifications);
                   setShowProfileMenu(false);
                 }}
-                className="relative p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                className="relative p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
                 aria-label="Notifications"
               >
-                <Bell className="w-5 h-5" />
+                <Bell className="w-4 h-4" />
                 {unreadNotificationsCount > 0 && (
-                  <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 bg-rose-500 rounded-full ring-2 ring-white dark:ring-slate-900 animate-pulse" />
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-rose-500 rounded-full ring-2 ring-white dark:ring-slate-900" />
                 )}
               </button>
 
               {showNotifications && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl p-3 z-50 text-slate-800 dark:text-slate-200">
+                <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl p-3 z-50 text-slate-800 dark:text-slate-200">
                   <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
                     <span className="text-xs font-bold flex items-center gap-1.5">
-                      <Bell className="w-4 h-4 text-blue-500" />
-                      Notifications & Updates
+                      <Bell className="w-4 h-4 text-blue-600" />
+                      Notifications
                     </span>
                     {unreadNotificationsCount > 0 && (
                       <button
+                        type="button"
                         onClick={markAllNotificationsRead}
-                        className="text-[11px] text-blue-600 dark:text-blue-400 font-semibold hover:underline"
+                        className="text-[11px] text-blue-600 dark:text-blue-400 font-semibold hover:underline cursor-pointer"
                       >
                         Mark all as read
                       </button>
@@ -195,18 +165,21 @@ export const Navbar: React.FC = () => {
                         <div
                           key={n.id}
                           onClick={() => {
-                            if (n.targetTab) setActiveTab(n.targetTab);
+                            markNotificationRead(n.id);
+                            if (n.targetTab) {
+                              setActiveTab(n.targetTab === 'skills' ? 'profile' : n.targetTab);
+                            }
                             setShowNotifications(false);
                           }}
-                          className={`p-2.5 rounded-xl cursor-pointer transition text-xs ${
+                          className={`p-2.5 rounded-lg cursor-pointer transition text-xs ${
                             n.read
                               ? 'hover:bg-slate-50 dark:hover:bg-slate-800/50 opacity-80'
                               : 'bg-blue-50/70 dark:bg-blue-950/40 hover:bg-blue-100/50'
                           }`}
                         >
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-slate-900 dark:text-white">{n.title}</span>
-                            <span className="text-[10px] text-slate-400">{n.time}</span>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-900 dark:text-white">{n.title}</span>
+                            <span className="text-[10px] text-slate-400 shrink-0">{n.time}</span>
                           </div>
                           <p className="text-slate-600 dark:text-slate-300 mt-1 line-clamp-2 leading-relaxed">
                             {n.message}
@@ -219,90 +192,86 @@ export const Navbar: React.FC = () => {
               )}
             </div>
 
-            {/* Account Holder Profile Dropdown (SHOWS ONLY ACCOUNT HOLDER NAME) */}
-            <div className="relative">
+            {/* Account Holder Profile Menu */}
+            <div ref={profileMenuRef} className="relative">
               <button
+                type="button"
                 onClick={() => {
                   setShowProfileMenu(!showProfileMenu);
                   setShowNotifications(false);
                 }}
-                className="flex items-center gap-2 p-1 sm:px-2.5 sm:py-1 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 transition cursor-pointer"
+                className="flex items-center gap-2 p-1 sm:px-2.5 sm:py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 transition cursor-pointer whitespace-nowrap shrink-0"
               >
-                <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center font-bold text-xs text-white shadow-xs">
-                  {user.name.charAt(0)}
-                </div>
-                <div className="hidden sm:block text-left max-w-[120px]">
-                  {/* SHOWS ONLY ACCOUNT HOLDER NAME */}
-                  <div className="text-xs font-bold leading-tight text-slate-900 dark:text-white truncate">
-                    {user.name}
+                {user.avatarUrl ? (
+                  <img
+                    src={user.avatarUrl}
+                    alt={user.name}
+                    referrerPolicy="no-referrer"
+                    className="w-7 h-7 rounded-full object-cover border border-slate-200 dark:border-slate-700"
+                  />
+                ) : (
+                  <div className="w-7 h-7 rounded-full bg-blue-600 flex items-center justify-center font-bold text-xs text-white">
+                    {user.name.charAt(0)}
                   </div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                    {user.targetRole}
+                )}
+                <div className="hidden sm:block text-left max-w-[130px]">
+                  <div className="text-xs font-semibold leading-tight text-slate-900 dark:text-white truncate">
+                    {user.name}
                   </div>
                 </div>
                 <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
               </button>
 
               {showProfileMenu && (
-                <div className="absolute right-0 mt-2 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl p-3 z-50 text-slate-800 dark:text-slate-200 animate-in fade-in zoom-in-95 duration-150">
-                  {/* Account Holder Badge */}
-                  <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-600 text-white font-bold text-sm flex items-center justify-center shrink-0">
+                <div className="absolute right-0 mt-2 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl p-3 z-50 text-slate-800 dark:text-slate-200">
+                  <div className="pb-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2.5">
+                    {user.avatarUrl ? (
+                      <img
+                        src={user.avatarUrl}
+                        alt={user.name}
+                        referrerPolicy="no-referrer"
+                        className="w-9 h-9 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded-full bg-blue-600 text-white font-bold text-sm flex items-center justify-center shrink-0">
                         {user.name.charAt(0)}
                       </div>
-                      <div className="truncate">
-                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                          {user.name}
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {user.email}
-                        </p>
-                        <p className="text-[10px] text-blue-600 dark:text-blue-400 font-medium truncate">
-                          {user.college}
-                        </p>
-                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{user.name}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{user.email}</p>
                     </div>
-
-                    <button
-                      onClick={() => {
-                        setShowProfileMenu(false);
-                        setIsAuthModalOpen(true);
-                      }}
-                      className="mt-2.5 w-full py-1.5 px-3 rounded-lg border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950 text-xs font-semibold text-center transition cursor-pointer"
-                    >
-                      View & Edit Profile / Add Skills
-                    </button>
                   </div>
 
-                  {/* Quick Profile Actions */}
-                  <div className="py-2 space-y-1 text-xs">
+                  <div className="py-1.5 space-y-1 text-xs">
                     <button
+                      type="button"
                       onClick={() => {
                         setShowProfileMenu(false);
-                        startVideoMockInterview();
+                        setActiveTab('profile');
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center gap-2 cursor-pointer transition font-medium"
+                    >
+                      <User className="w-4 h-4 text-blue-600" />
+                      <span>Manage Profile & Settings</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        openMockInterviewStage('interview');
                       }}
                       className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center gap-2 cursor-pointer transition font-medium"
                     >
                       <Video className="w-4 h-4 text-rose-500" />
-                      <span>Start Video Mock Convocation</span>
-                    </button>
-
-                    <button
-                      onClick={() => {
-                        setShowProfileMenu(false);
-                        setActiveTab('skillgap');
-                      }}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center gap-2 cursor-pointer transition font-medium"
-                    >
-                      <Target className="w-4 h-4 text-purple-500" />
-                      <span>Analyze My Skill Gaps</span>
+                      <span>Open HR Mock Interview</span>
                     </button>
                   </div>
 
-                  {/* Sign Out / Switch Account */}
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800">
                     <button
+                      type="button"
                       onClick={() => {
                         setShowProfileMenu(false);
                         signOut();
@@ -317,35 +286,6 @@ export const Navbar: React.FC = () => {
               )}
             </div>
           </div>
-        </div>
-
-        {/* Mobile Navigation Row */}
-        <div className="md:hidden flex items-center gap-1 overflow-x-auto py-2 border-t border-slate-100 dark:border-slate-800 no-scrollbar">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => {
-                  if (item.id === 'videomock') {
-                    startVideoMockInterview();
-                  } else {
-                    setActiveTab(item.id);
-                  }
-                }}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition cursor-pointer ${
-                  isActive
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{item.label}</span>
-                {item.highlight && <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />}
-              </button>
-            );
-          })}
         </div>
       </div>
     </header>

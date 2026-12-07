@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   BookOpen,
@@ -7,23 +7,32 @@ import {
   Star,
   ExternalLink,
   CheckCircle,
-  Filter,
   Search,
-  Sparkles,
   PlayCircle,
-  GraduationCap,
 } from 'lucide-react';
 
 export const LearningResourcesTab: React.FC = () => {
-  const { learningResources, toggleEnrollResource, toggleCompleteResource } = useApp();
+  const {
+    learningResources,
+    toggleEnrollResource,
+    toggleCompleteResource,
+    learningSkillFilter,
+    setLearningSkillFilter,
+  } = useApp();
 
-  const [selectedSkill, setSelectedSkill] = useState<string>('All');
+  const [selectedSkill, setSelectedSkill] = useState<string>(learningSkillFilter || 'All');
   const [selectedProvider, setSelectedProvider] = useState<string>('All');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Enrolled' | 'Completed'>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  const skillsList = ['All', 'React', 'Node.js', 'SQL', 'Docker', 'Kubernetes', 'Python', 'Machine Learning', 'Linux', 'Figma', 'Flutter', 'Data Structures'];
-  const providersList = ['All', 'NPTEL / Swayam', 'Coursera', 'freeCodeCamp', 'MIT OCW', 'Google Cloud', 'YouTube / Open Source'];
+  useEffect(() => {
+    if (learningSkillFilter) {
+      setSelectedSkill(learningSkillFilter);
+    }
+  }, [learningSkillFilter]);
+
+  const skillsList = ['All', 'React', 'Node.js', 'SQL', 'Docker', 'Kubernetes', 'Python', 'Machine Learning', 'Linux', 'Figma', 'Flutter', 'Data Structures', 'TypeScript', 'Git', 'AWS'];
+  const providersList = ['All', 'YouTube / Open Source', 'freeCodeCamp', 'Coursera', 'NPTEL / Swayam', 'MIT OCW', 'Google Cloud'];
 
   const filteredResources = learningResources.filter((res) => {
     if (searchQuery.trim()) {
@@ -34,8 +43,14 @@ export const LearningResourcesTab: React.FC = () => {
       if (!matchTitle && !matchSkill && !matchProvider) return false;
     }
 
-    if (selectedSkill !== 'All' && res.skillCovered.toLowerCase() !== selectedSkill.toLowerCase()) {
-      return false;
+    if (selectedSkill !== 'All') {
+      const target = selectedSkill.toLowerCase();
+      const matches =
+        res.skillCovered.toLowerCase() === target ||
+        res.skillCovered.toLowerCase().includes(target) ||
+        target.includes(res.skillCovered.toLowerCase()) ||
+        res.title.toLowerCase().includes(target);
+      if (!matches) return false;
     }
 
     if (selectedProvider !== 'All' && res.provider !== selectedProvider) {
@@ -138,7 +153,10 @@ export const LearningResourcesTab: React.FC = () => {
           {skillsList.map((skill) => (
             <button
               key={skill}
-              onClick={() => setSelectedSkill(skill)}
+              onClick={() => {
+                setSelectedSkill(skill);
+                setLearningSkillFilter(skill);
+              }}
               className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition cursor-pointer ${
                 selectedSkill === skill
                   ? 'bg-amber-500 text-slate-950 font-bold'
@@ -148,6 +166,19 @@ export const LearningResourcesTab: React.FC = () => {
               {skill}
             </button>
           ))}
+          {selectedSkill !== 'All' &&
+            !skillsList.some((s) => s.toLowerCase() === selectedSkill.toLowerCase()) && (
+              <button
+                onClick={() => {
+                  setSelectedSkill('All');
+                  setLearningSkillFilter('All');
+                }}
+                className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500 text-slate-950 cursor-pointer"
+                title="Clear skill filter"
+              >
+                {selectedSkill} ×
+              </button>
+            )}
         </div>
       </div>
 
@@ -179,9 +210,14 @@ export const LearningResourcesTab: React.FC = () => {
 
                 {/* Course Title */}
                 <div>
-                  <h3 className="font-bold text-slate-900 dark:text-white text-sm leading-snug">
-                    {res.title}
-                  </h3>
+                  <a
+                    href={res.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-bold text-slate-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 text-sm leading-snug inline-flex items-start gap-1.5 transition"
+                  >
+                    <span>{res.title}</span>
+                  </a>
                   <div className="flex items-center gap-2 mt-2">
                     <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
                       Skill: {res.skillCovered}
@@ -212,15 +248,37 @@ export const LearningResourcesTab: React.FC = () => {
 
               {/* Action Buttons */}
               <div className="mt-5 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
-                <a
-                  href={res.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 font-medium transition"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open Portal</span>
-                </a>
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <a
+                    href={res.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-blue-600 dark:text-blue-400 hover:underline font-semibold transition"
+                  >
+                    {res.url.includes('youtube.com/watch') ? (
+                      <>
+                        <PlayCircle className="w-3.5 h-3.5 text-rose-500" />
+                        <span>Watch Video</span>
+                      </>
+                    ) : (
+                      <>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open Course</span>
+                      </>
+                    )}
+                  </a>
+                  {res.videoUrl && res.videoUrl !== res.url && (
+                    <a
+                      href={res.videoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs text-rose-600 dark:text-rose-400 hover:underline font-semibold transition"
+                    >
+                      <PlayCircle className="w-3.5 h-3.5" />
+                      <span>Watch Video</span>
+                    </a>
+                  )}
+                </div>
 
                 <div className="flex items-center gap-1.5">
                   <button

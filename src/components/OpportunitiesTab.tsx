@@ -23,14 +23,17 @@ export const OpportunitiesTab: React.FC = () => {
     opportunities,
     user,
     setSelectedOpportunity,
+    setAutoOpenApplyForm,
+    openDirectApplication,
     saveOpportunity,
     isOpportunitySaved,
     setInterviewTarget,
     calculateMatchScore,
+    searchQuery,
+    setSearchQuery,
   } = useApp();
 
-  // Search & Filter State
-  const [searchQuery, setSearchQuery] = useState('');
+  // Filter State
   const [selectedType, setSelectedType] = useState<string>('All');
   const [selectedLocation, setSelectedLocation] = useState<string>('All');
   const [selectedMode, setSelectedMode] = useState<string>('All');
@@ -355,7 +358,10 @@ export const OpportunitiesTab: React.FC = () => {
                       <div>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <h3
-                            onClick={() => setSelectedOpportunity(op)}
+                            onClick={() => {
+                              setAutoOpenApplyForm(false);
+                              setSelectedOpportunity(op);
+                            }}
                             className="font-bold text-slate-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 text-sm cursor-pointer transition"
                           >
                             {op.title}
@@ -449,12 +455,26 @@ export const OpportunitiesTab: React.FC = () => {
                     </button>
                   </div>
 
-                  <button
-                    onClick={() => setSelectedOpportunity(op)}
-                    className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium text-xs transition cursor-pointer shadow-sm"
-                  >
-                    Details & Apply
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {op.applyUrl && (
+                      <a
+                        href={op.applyUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 text-xs font-medium transition flex items-center gap-1"
+                        title={`Open ${op.company} portal directly`}
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Portal</span>
+                      </a>
+                    )}
+                    <button
+                      onClick={() => openDirectApplication(op)}
+                      className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium text-xs transition cursor-pointer shadow-sm"
+                    >
+                      Apply for Job
+                    </button>
+                  </div>
                 </div>
               </div>
             );

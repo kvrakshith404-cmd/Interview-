@@ -16,12 +16,22 @@ import {
   Award,
   RefreshCw,
   Zap,
+  ExternalLink,
+  PlayCircle,
 } from 'lucide-react';
-import { POPULAR_CAREER_PATHS, SKILL_CATEGORIES } from '../data/mockData';
+import { getDirectSkillVideoUrl, POPULAR_CAREER_PATHS, SKILL_CATEGORIES } from '../data/mockData';
 import { SkillGapResult, UserSkill } from '../types';
 
 export const SkillGapTab: React.FC = () => {
-  const { user, updateProfile, addSkill, removeSkill, setActiveTab } = useApp();
+  const {
+    user,
+    updateProfile,
+    addSkill,
+    removeSkill,
+    setActiveTab,
+    learningResources,
+    openLearningForSkill,
+  } = useApp();
 
   const [selectedRole, setSelectedRole] = useState<string>(user.targetRole || POPULAR_CAREER_PATHS[0]);
   const [loading, setLoading] = useState<boolean>(false);
@@ -139,10 +149,10 @@ export const SkillGapTab: React.FC = () => {
           <div className="flex items-center gap-2">
             <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
               <Target className="w-6 h-6 text-purple-600 dark:text-purple-400" />
-              AI Skill-Gap Analysis Engine
+              Skill-Gap Intelligence & Roadmap
             </h1>
             <span className="text-xs px-2 py-0.5 rounded-full bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20 font-semibold">
-              Gemini 3.8 Powered
+              Competency Benchmark
             </span>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -302,7 +312,7 @@ export const SkillGapTab: React.FC = () => {
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-12 text-center space-y-4">
           <div className="w-12 h-12 rounded-full border-4 border-purple-200 border-t-purple-600 animate-spin mx-auto" />
           <h3 className="font-bold text-slate-900 dark:text-white text-base">
-            Gemini AI is analyzing your skill profile against {selectedRole} industry criteria...
+            Analyzing your skill profile against {selectedRole} hiring benchmarks...
           </h3>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
             Extracting matching competencies, prioritizing critical bottlenecks, and generating a 6-week curriculum.
@@ -391,31 +401,59 @@ export const SkillGapTab: React.FC = () => {
                 High-priority skills required in initial screening rounds.
               </p>
               <div className="space-y-2.5">
-                {analysisResult.missingCriticalSkills.map((item) => (
-                  <div
-                    key={item.name}
-                    className="p-3 rounded-xl bg-rose-50/60 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 space-y-1.5 text-xs"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-rose-900 dark:text-rose-200">
-                        {item.name}
-                      </span>
-                      <span className="text-[10px] text-rose-600 dark:text-rose-400 font-medium flex items-center gap-1">
-                        <Clock className="w-3 h-3" /> ~{item.estimatedHours} hrs
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-tight">
-                      {item.reason}
-                    </p>
-                    <button
-                      onClick={() => setActiveTab('learning')}
-                      className="mt-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+                {analysisResult.missingCriticalSkills.map((item) => {
+                  const matchedCourse = learningResources.find(
+                    (r) =>
+                      r.skillCovered.toLowerCase().includes(item.name.toLowerCase()) ||
+                      item.name.toLowerCase().includes(r.skillCovered.toLowerCase()) ||
+                      r.title.toLowerCase().includes(item.name.toLowerCase())
+                  );
+                  const directCourseUrl =
+                    matchedCourse?.videoUrl ||
+                    matchedCourse?.url ||
+                    getDirectSkillVideoUrl(item.name);
+                  const isYouTubeVideo = directCourseUrl.includes('youtube.com/watch');
+                  return (
+                    <div
+                      key={item.name}
+                      className="p-3 rounded-xl bg-rose-50/60 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 space-y-1.5 text-xs"
                     >
-                      <BookOpen className="w-3 h-3" />
-                      Bridge with Learning Resource
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-rose-900 dark:text-rose-200">
+                          {item.name}
+                        </span>
+                        <span className="text-[10px] text-rose-600 dark:text-rose-400 font-medium flex items-center gap-1">
+                          <Clock className="w-3 h-3" /> ~{item.estimatedHours} hrs
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-tight">
+                        {item.reason}
+                      </p>
+                      <div className="pt-1 flex flex-wrap items-center gap-3">
+                        <a
+                          href={directCourseUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                        >
+                          {isYouTubeVideo ? (
+                            <PlayCircle className="w-3 h-3 text-rose-500" />
+                          ) : (
+                            <ExternalLink className="w-3 h-3" />
+                          )}
+                          <span>{isYouTubeVideo ? 'Watch Exact Video' : matchedCourse ? 'Open Exact Course' : 'Find Free Course'}</span>
+                        </a>
+                        <button
+                          onClick={() => openLearningForSkill(item.name)}
+                          className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <BookOpen className="w-3 h-3" />
+                          <span>Learning Hub</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -431,31 +469,59 @@ export const SkillGapTab: React.FC = () => {
                 Value-add competencies that give you competitive edge.
               </p>
               <div className="space-y-2.5">
-                {analysisResult.missingRecommendedSkills.map((item) => (
-                  <div
-                    key={item.name}
-                    className="p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 space-y-1.5 text-xs"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-amber-900 dark:text-amber-200">
-                        {item.name}
-                      </span>
-                      <span className="text-[10px] text-amber-600 dark:text-amber-400 font-medium">
-                        ~{item.estimatedHours} hrs
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-tight">
-                      {item.reason}
-                    </p>
-                    <button
-                      onClick={() => setActiveTab('learning')}
-                      className="mt-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+                {analysisResult.missingRecommendedSkills.map((item) => {
+                  const matchedCourse = learningResources.find(
+                    (r) =>
+                      r.skillCovered.toLowerCase().includes(item.name.toLowerCase()) ||
+                      item.name.toLowerCase().includes(r.skillCovered.toLowerCase()) ||
+                      r.title.toLowerCase().includes(item.name.toLowerCase())
+                  );
+                  const directCourseUrl =
+                    matchedCourse?.videoUrl ||
+                    matchedCourse?.url ||
+                    getDirectSkillVideoUrl(item.name);
+                  const isYouTubeVideo = directCourseUrl.includes('youtube.com/watch');
+                  return (
+                    <div
+                      key={item.name}
+                      className="p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 space-y-1.5 text-xs"
                     >
-                      <BookOpen className="w-3 h-3" />
-                      Find Free Course
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-amber-900 dark:text-amber-200">
+                          {item.name}
+                        </span>
+                        <span className="text-[10px] text-amber-600 dark:text-amber-400 font-medium">
+                          ~{item.estimatedHours} hrs
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-tight">
+                        {item.reason}
+                      </p>
+                      <div className="pt-1 flex flex-wrap items-center gap-3">
+                        <a
+                          href={directCourseUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                        >
+                          {isYouTubeVideo ? (
+                            <PlayCircle className="w-3 h-3 text-rose-500" />
+                          ) : (
+                            <ExternalLink className="w-3 h-3" />
+                          )}
+                          <span>{isYouTubeVideo ? 'Watch Exact Video' : matchedCourse ? 'Open Exact Course' : 'Find Free Course'}</span>
+                        </a>
+                        <button
+                          onClick={() => openLearningForSkill(item.name)}
+                          className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <BookOpen className="w-3 h-3" />
+                          <span>Learning Hub</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>

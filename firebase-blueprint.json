@@ -1,0 +1,137 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user account, onboarding preferences, contact info, and verified career skills.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Full display name of the account holder.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Primary email address of the account holder.",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "profession": {
+          "type": "string",
+          "description": "Current profession or status (e.g. Student, Software Engineer).",
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "description": "Contact phone number.",
+          "maxLength": 32
+        },
+        "avatarUrl": {
+          "type": "string",
+          "description": "Profile picture URL or compressed avatar data URI.",
+          "maxLength": 200000
+        },
+        "headline": {
+          "type": "string",
+          "description": "Short professional headline.",
+          "maxLength": 200
+        },
+        "targetRole": {
+          "type": "string",
+          "description": "Target career role.",
+          "maxLength": 120
+        },
+        "location": {
+          "type": "string",
+          "description": "City or region.",
+          "maxLength": 120
+        },
+        "college": {
+          "type": "string",
+          "description": "School, college, or university.",
+          "maxLength": 160
+        },
+        "educationLevel": {
+          "type": "string",
+          "description": "Highest education level.",
+          "maxLength": 80
+        },
+        "branch": {
+          "type": "string",
+          "description": "Field of study or specialization.",
+          "maxLength": 120
+        },
+        "graduationYear": {
+          "type": "string",
+          "description": "Graduation year.",
+          "maxLength": 16
+        },
+        "bio": {
+          "type": "string",
+          "description": "Short career biography.",
+          "maxLength": 1000
+        },
+        "githubUrl": {
+          "type": "string",
+          "description": "GitHub profile URL.",
+          "maxLength": 300
+        },
+        "linkedinUrl": {
+          "type": "string",
+          "description": "LinkedIn profile URL.",
+          "maxLength": 300
+        },
+        "lookingFor": {
+          "type": "array",
+          "description": "What opportunities the user is seeking."
+        },
+        "skills": {
+          "type": "array",
+          "description": "User's verified technical and professional skills."
+        },
+        "onboardingCompleted": {
+          "type": "boolean",
+          "description": "Whether multi-step onboarding has been completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "email",
+        "profession",
+        "lookingFor",
+        "skills",
+        "onboardingCompleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserAccount"
+      },
+      "description": "Owner-isolated user profile document storing onboarding details, contact info, and skills."
+    }
+  }
+}

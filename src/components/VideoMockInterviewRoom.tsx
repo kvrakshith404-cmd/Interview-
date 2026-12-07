@@ -148,6 +148,8 @@ export const VideoMockInterviewRoom: React.FC = () => {
   const [isCameraOn, setIsCameraOn] = useState(true);
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState('');
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [micStatusMessage, setMicStatusMessage] = useState('');
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [evaluation, setEvaluation] = useState<VideoAnswerEvaluation | null>(null);
   const [isSessionComplete, setIsSessionComplete] = useState(false);
@@ -155,7 +157,13 @@ export const VideoMockInterviewRoom: React.FC = () => {
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioStreamRef = useRef<MediaStream | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const recorderMimeTypeRef = useRef<string>('audio/webm');
   const recognitionRef = useRef<any>(null);
+  const liveSpeechWordsRef = useRef(0);
+  const finalTranscriptRef = useRef('');
 
   const currentQuestion = questionsList[currentQuestionIndex];
 
@@ -167,21 +175,25 @@ export const VideoMockInterviewRoom: React.FC = () => {
         mediaStreamRef.current.getTracks().forEach((track) => track.stop());
         mediaStreamRef.current = null;
       }
+      if (audioStreamRef.current) {
+        audioStreamRef.current.getTracks().forEach((track) => track.stop());
+        audioStreamRef.current = null;
+      }
       return;
     }
 
     async function initCamera() {
       try {
+        // Request video only so Web Speech API has unobstructed access to Chrome's microphone
         const stream = await navigator.mediaDevices.getUserMedia({
           video: true,
-          audio: true,
         });
         mediaStreamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
         }
-      } catch (err) {
-        console.warn('Camera access denied or unavailable, using mock video feed preview:', err);
+      } catch {
+        setIsCameraOn(false);
       }
     }
 
@@ -191,10 +203,13 @@ export const VideoMockInterviewRoom: React.FC = () => {
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach((track) => track.stop());
       }
+      if (audioStreamRef.current) {
+        audioStreamRef.current.getTracks().forEach((track) => track.stop());
+      }
     };
   }, [isVideoRoomOpen]);
 
-  // Setup Web Speech API for voice transcribing
+  // Setup Web Speech API for voice transcribing (paired with MediaRecorder backup)
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const SpeechRecognition =
@@ -203,23 +218,43 @@ export const VideoMockInterviewRoom: React.FC = () => {
         const rec = new SpeechRecognition();
         rec.continuous = true;
         rec.interimResults = true;
-        rec.lang = 'en-US';
+        rec.lang =
+          typeof navigator !== 'undefined' && navigator.language?.startsWith('en')
+            ? navigator.language
+            : 'en-US';
 
         rec.onresult = (event: any) => {
-          let liveText = '';
+          let finalJoined = '';
+          let interim = '';
           for (let i = 0; i < event.results.length; i++) {
-            liveText += event.results[i][0].transcript + ' ';
+            const piece = event.results[i][0].transcript;
+            if (event.results[i].isFinal) {
+              finalJoined += piece + ' ';
+            } else {
+              interim += piece;
+            }
           }
-          setTranscript(liveText);
+          const spoken = `${finalJoined} ${interim}`.trim();
+          if (spoken) {
+            liveSpeechWordsRef.current += 1;
+            const prefix = finalTranscriptRef.current.trim();
+            setTranscript(prefix ? `${prefix} ${spoken}` : spoken);
+          }
         };
 
         rec.onerror = (e: any) => {
-          console.warn('Speech recognition notice:', e.error);
-          setIsListening(false);
+          if (e?.error === 'no-speech') return;
+          if (e?.error === 'not-allowed') {
+            setIsListening(false);
+            setMicStatusMessage('Browser blocked microphone access. Allow mic in Chrome address bar or type below.');
+          } else {
+            // Switch automatically to MediaRecorder fallback if Web Speech is blocked
+            void startModalRecorderFallback();
+          }
         };
 
         rec.onend = () => {
-          setIsListening(false);
+          // Keep listening state managed by user stop or MediaRecorder fallback
         };
 
         recognitionRef.current = rec;
@@ -253,23 +288,148 @@ export const VideoMockInterviewRoom: React.FC = () => {
     });
   };
 
-  const toggleSpeechRecognition = () => {
-    if (!recognitionRef.current) {
-      alert('Speech Recognition is not supported in this browser. You can type your response directly into the transcript box.');
+  const stopModalAudioStream = () => {
+    if (audioStreamRef.current) {
+      audioStreamRef.current.getTracks().forEach((t) => t.stop());
+      audioStreamRef.current = null;
+    }
+  };
+
+  const startModalRecorderFallback = async () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setIsListening(false);
+      setMicStatusMessage('Voice dictation unavailable in this browser. Please type your response below.');
+      return;
+    }
+    try {
+      const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioStreamRef.current = audioStream;
+      recordedChunksRef.current = [];
+      const preferred = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+      const chosen = preferred.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+      const rec = chosen
+        ? new MediaRecorder(audioStream, { mimeType: chosen })
+        : new MediaRecorder(audioStream);
+      recorderMimeTypeRef.current = rec.mimeType || chosen || 'audio/webm';
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+      };
+      rec.start(250);
+      mediaRecorderRef.current = rec;
+      setIsListening(true);
+      setMicStatusMessage('Recording audio — click "Stop & Transcribe" when finished.');
+    } catch {
+      setIsListening(false);
+      setMicStatusMessage('Allow browser microphone permission or type your answer below.');
+    }
+  };
+
+  const stopAndTranscribeModalMic = async (): Promise<string> => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+
+    let recordedBlob: Blob | null = null;
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recordedBlob = await new Promise<Blob | null>((resolve) => {
+        recorder.onstop = () => {
+          if (recordedChunksRef.current.length > 0) {
+            resolve(
+              new Blob(recordedChunksRef.current, {
+                type: recorder.mimeType || recorderMimeTypeRef.current || 'audio/webm',
+              })
+            );
+          } else {
+            resolve(null);
+          }
+        };
+        try {
+          recorder.stop();
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+    stopModalAudioStream();
+    setIsListening(false);
+
+    if (liveSpeechWordsRef.current === 0 && recordedBlob && recordedBlob.size > 1200) {
+      setIsTranscribing(true);
+      try {
+        const base64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read recorded audio'));
+          reader.readAsDataURL(recordedBlob!);
+        });
+        const res = await fetch('/api/ai/transcribe-audio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            audioBase64: base64,
+            mimeType: recordedBlob.type || recorderMimeTypeRef.current || 'audio/webm',
+          }),
+        });
+        const json = await res.json();
+        if (res.ok && json.success && json.transcript) {
+          const updated = transcript.trim()
+            ? `${transcript.trim()} ${String(json.transcript).trim()}`
+            : String(json.transcript).trim();
+          setTranscript(updated);
+          finalTranscriptRef.current = updated;
+          setMicStatusMessage('');
+          recordedChunksRef.current = [];
+          return updated;
+        } else {
+          setMicStatusMessage(json?.error || 'No clear speech detected. Please type your response below.');
+        }
+      } catch {
+        setMicStatusMessage('Voice transcription unavailable right now — please type your response.');
+      } finally {
+        setIsTranscribing(false);
+      }
+    }
+
+    recordedChunksRef.current = [];
+    return transcript;
+  };
+
+  const toggleSpeechRecognition = async () => {
+    setMicStatusMessage('');
+    if (isListening) {
+      await stopAndTranscribeModalMic();
       return;
     }
 
-    if (isListening) {
-      recognitionRef.current.stop();
-      setIsListening(false);
-    } else {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+
+    // Release any active getUserMedia audio stream so Chrome SpeechRecognition has exclusive mic access
+    stopModalAudioStream();
+    setIsMicOn(true);
+
+    finalTranscriptRef.current = transcript;
+    liveSpeechWordsRef.current = 0;
+    recordedChunksRef.current = [];
+
+    if (recognitionRef.current) {
       try {
         recognitionRef.current.start();
         setIsListening(true);
-      } catch (err) {
-        console.warn('Error starting speech recognition:', err);
+        return;
+      } catch {
+        // Fallback below
       }
     }
+
+    await startModalRecorderFallback();
   };
 
   const speakQuestionTTS = () => {
@@ -283,7 +443,9 @@ export const VideoMockInterviewRoom: React.FC = () => {
   };
 
   const handleEvaluateAnswer = async () => {
-    if (!transcript.trim()) {
+    if (isTranscribing) return;
+    const finalAnswer = isListening ? await stopAndTranscribeModalMic() : transcript;
+    if (!finalAnswer.trim()) {
       return;
     }
 
@@ -294,7 +456,7 @@ export const VideoMockInterviewRoom: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           question: currentQuestion.question,
-          studentAnswer: transcript,
+          studentAnswer: finalAnswer,
           targetRole: videoInterviewRole,
           questionType: currentQuestion.type,
         }),
@@ -368,7 +530,7 @@ export const VideoMockInterviewRoom: React.FC = () => {
             <div>
               <div className="flex items-center gap-2">
                 <span className="font-bold text-sm text-white">
-                  AI Video Mock Convocation Room
+                  Live HR & Technical Interview Room
                 </span>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-semibold">
                   LIVE SECURE SESSION
@@ -408,7 +570,7 @@ export const VideoMockInterviewRoom: React.FC = () => {
                   <div className="flex items-center gap-2 bg-slate-900/80 px-2.5 py-1 rounded-lg border border-slate-700/80">
                     <span className="w-2 h-2 rounded-full bg-blue-500 animate-ping" />
                     <span className="font-semibold text-slate-200">
-                      Dr. Sarah Chen (AI Interview Board)
+                      Meera Kapoor (HR & Talent Partner)
                     </span>
                   </div>
                   <button
@@ -435,7 +597,7 @@ export const VideoMockInterviewRoom: React.FC = () => {
                     <span className="w-1 h-2 bg-blue-500 rounded-full animate-bounce" />
                   </div>
                   <p className="text-[11px] text-slate-400 font-mono">
-                    AI Examiner Active • Evaluating Speech & Competency
+                    HR Panel Active • Evaluating Clarity & Competency
                   </p>
                 </div>
 
@@ -537,20 +699,36 @@ export const VideoMockInterviewRoom: React.FC = () => {
 
                   <button
                     onClick={toggleSpeechRecognition}
-                    className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm ${
+                    disabled={isTranscribing}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm disabled:opacity-60 ${
                       isListening
                         ? 'bg-rose-600 hover:bg-rose-500 text-white animate-pulse'
                         : 'bg-blue-600 hover:bg-blue-500 text-white'
                     }`}
                   >
                     <Mic className="w-3.5 h-3.5" />
-                    <span>{isListening ? 'Stop Mic Recording' : 'Start Speaking with Mic'}</span>
+                    <span>
+                      {isTranscribing
+                        ? 'Transcribing...'
+                        : isListening
+                        ? 'Stop & Transcribe'
+                        : 'Start Speaking with Mic'}
+                    </span>
                   </button>
                 </div>
 
+                {micStatusMessage && (
+                  <p className="text-[11px] text-amber-300 bg-amber-950/50 border border-amber-800/60 px-2.5 py-1.5 rounded-lg">
+                    {micStatusMessage}
+                  </p>
+                )}
+
                 <textarea
                   value={transcript}
-                  onChange={(e) => setTranscript(e.target.value)}
+                  onChange={(e) => {
+                    setTranscript(e.target.value);
+                    finalTranscriptRef.current = e.target.value;
+                  }}
                   placeholder="Click 'Start Speaking with Mic' to talk, or type your answer here..."
                   rows={4}
                   className="w-full p-3.5 text-xs bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 leading-relaxed font-mono"
@@ -564,11 +742,19 @@ export const VideoMockInterviewRoom: React.FC = () => {
                   {!evaluation && (
                     <button
                       onClick={handleEvaluateAnswer}
-                      disabled={isEvaluating || !transcript.trim()}
+                      disabled={isEvaluating || isTranscribing || (!isListening && !transcript.trim())}
                       className="px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold transition flex items-center gap-2 shadow-md disabled:opacity-50 cursor-pointer"
                     >
                       <Sparkles className={`w-4 h-4 ${isEvaluating ? 'animate-spin' : ''}`} />
-                      <span>{isEvaluating ? 'AI Scoring in Progress...' : 'Submit Answer for AI Scoring'}</span>
+                      <span>
+                        {isTranscribing
+                          ? 'Transcribing Voice...'
+                          : isEvaluating
+                          ? 'Evaluating Response...'
+                          : isListening
+                          ? 'Stop Mic & Submit'
+                          : 'Submit Response for Review'}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -582,7 +768,7 @@ export const VideoMockInterviewRoom: React.FC = () => {
                   <div className="flex items-center gap-2">
                     <Award className="w-5 h-5 text-amber-400" />
                     <h4 className="font-bold text-sm text-white">
-                      AI Proctor Assessment: Score {evaluation.score} / 100
+                      HR Panel Assessment: Score {evaluation.score} / 100
                     </h4>
                     <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
                       Confidence: {evaluation.confidenceRating}
@@ -639,8 +825,8 @@ export const VideoMockInterviewRoom: React.FC = () => {
                   >
                     <span>
                       {currentQuestionIndex + 1 < questionsList.length
-                        ? 'Next Mock Question'
-                        : 'Finish Mock Convocation & View Certificate'}
+                        ? 'Next Interview Question'
+                        : 'Finish Interview & View Report'}
                     </span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
@@ -657,7 +843,7 @@ export const VideoMockInterviewRoom: React.FC = () => {
 
             <div>
               <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                Mock Convocation Completed
+                Interview Session Completed
               </span>
               <h2 className="text-2xl font-extrabold text-white mt-1">
                 Performance Evaluation Report for {user.name}

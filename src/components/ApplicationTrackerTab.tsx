@@ -17,6 +17,7 @@ import {
   List,
   AlertCircle,
   Plus,
+  ExternalLink,
 } from 'lucide-react';
 import { ApplicationItem, ApplicationStatus, Opportunity } from '../types';
 
@@ -37,6 +38,7 @@ export const ApplicationTrackerTab: React.FC = () => {
     deleteApplication,
     setInterviewTarget,
     setSelectedOpportunity,
+    setAutoOpenApplyForm,
     setActiveTab,
   } = useApp();
 
@@ -176,7 +178,10 @@ export const ApplicationTrackerTab: React.FC = () => {
                             <div>
                               <h4
                                 onClick={() => {
-                                  if (op) setSelectedOpportunity(op);
+                                  if (op) {
+                                    setAutoOpenApplyForm(false);
+                                    setSelectedOpportunity(op);
+                                  }
                                 }}
                                 className="font-bold text-xs text-slate-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer line-clamp-2"
                               >
@@ -286,6 +291,18 @@ export const ApplicationTrackerTab: React.FC = () => {
                                 </button>
                               )}
 
+                              {op?.applyUrl && (
+                                <a
+                                  href={op.applyUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="p-1 text-blue-500 hover:text-blue-600"
+                                  title="Open company portal"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+
                               {op && (
                                 <button
                                   onClick={() => setInterviewTarget(op)}
@@ -329,7 +346,10 @@ export const ApplicationTrackerTab: React.FC = () => {
                       <td className="p-3.5">
                         <div
                           onClick={() => {
-                            if (op) setSelectedOpportunity(op);
+                            if (op) {
+                              setAutoOpenApplyForm(false);
+                              setSelectedOpportunity(op);
+                            }
                           }}
                           className="font-bold text-slate-900 dark:text-white hover:text-blue-600 cursor-pointer text-sm"
                         >
@@ -376,6 +396,17 @@ export const ApplicationTrackerTab: React.FC = () => {
                       </td>
                       <td className="p-3.5 text-right">
                         <div className="flex items-center justify-end gap-2">
+                          {op?.applyUrl && (
+                            <a
+                              href={op.applyUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-1.5 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-lg transition"
+                              title="Open company portal"
+                            >
+                              <ExternalLink className="w-4 h-4" />
+                            </a>
+                          )}
                           {op && (
                             <button
                               onClick={() => setInterviewTarget(op)}

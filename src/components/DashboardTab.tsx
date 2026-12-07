@@ -1,47 +1,34 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import {
-  Briefcase,
-  Target,
-  BookOpen,
-  CheckCircle2,
   Calendar,
   Sparkles,
   ArrowRight,
   TrendingUp,
   MapPin,
   Building2,
-  Award,
   Zap,
   Bookmark,
-  Video,
   Plus,
-  Trash2,
   Layers,
-  Clock,
   Eye,
-  Share2,
-  FileText,
-  UserCheck,
+  Target,
 } from 'lucide-react';
-import { SKILL_CATEGORIES } from '../data/mockData';
 
 export const DashboardTab: React.FC = () => {
   const {
     user,
     opportunities,
     applications,
-    learningResources,
     setActiveTab,
     setSelectedOpportunity,
+    setAutoOpenApplyForm,
+    openDirectApplication,
     saveOpportunity,
     isOpportunitySaved,
-    setInterviewTarget,
     calculateMatchScore,
-    startVideoMockInterview,
     addSkill,
     removeSkill,
-    setIsAuthModalOpen,
   } = useApp();
 
   const [isAddingSkillInline, setIsAddingSkillInline] = useState(false);
@@ -50,9 +37,6 @@ export const DashboardTab: React.FC = () => {
 
   // Stats
   const totalOpportunities = opportunities.length;
-  const appliedCount = applications.filter((a) => a.status === 'Applied').length;
-  const interviewCount = applications.filter((a) => a.status === 'Interview Scheduled').length;
-  const savedCount = applications.filter((a) => a.status === 'Saved').length;
 
   const scores = opportunities.map((op) => calculateMatchScore(op));
   const avgReadiness = Math.round(scores.reduce((a, b) => a + b, 0) / (scores.length || 1));
@@ -85,40 +69,38 @@ export const DashboardTab: React.FC = () => {
         <div className="lg:col-span-3 space-y-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
             {/* Banner Photo */}
-            <div className="h-20 bg-gradient-to-r from-blue-700 via-indigo-600 to-blue-900 relative" />
+            <div className="h-20 bg-gradient-to-r from-blue-700 via-indigo-600 to-blue-900" />
 
-            {/* Profile Avatar & Details */}
-            <div className="px-4 pb-4 -mt-10 text-center">
-              <div className="w-18 h-18 rounded-full bg-white dark:bg-slate-900 p-1 mx-auto shadow-md">
-                <div className="w-full h-full rounded-full bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center font-bold text-2xl text-white">
-                  {user.name.charAt(0)}
-                </div>
+            {/* Profile Avatar & LinkedIn Essentials */}
+            <div className="px-4 pb-4 -mt-10 text-center relative z-10">
+              <div className="w-20 h-20 rounded-full bg-white dark:bg-slate-900 p-1 mx-auto shadow-md ring-2 ring-white dark:ring-slate-900 overflow-hidden">
+                {user.avatarUrl ? (
+                  <img
+                    src={user.avatarUrl}
+                    alt={user.name}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full rounded-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full rounded-full bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center font-bold text-2xl text-white">
+                    {user.name.charAt(0)}
+                  </div>
+                )}
               </div>
 
-              {/* ONLY ACCOUNT HOLDER'S NAME */}
-              <h2 className="mt-2 text-base font-bold text-slate-900 dark:text-white leading-tight">
+              <h2 className="mt-2.5 text-base font-bold text-slate-900 dark:text-white leading-tight">
                 {user.name}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
-                {user.headline || `${user.targetRole} Enthusiast`}
+                {user.headline || user.profession || user.targetRole}
               </p>
-              <p className="text-[11px] text-blue-600 dark:text-blue-400 font-medium mt-1">
-                {user.college}
-              </p>
-              <div className="text-[11px] text-slate-400 flex items-center justify-center gap-1 mt-0.5">
-                <MapPin className="w-3 h-3" />
+              <div className="text-[11px] text-slate-400 flex items-center justify-center gap-1 mt-1">
+                <MapPin className="w-3 h-3 shrink-0" />
                 <span>{user.location}</span>
               </div>
-
-              <button
-                onClick={() => setIsAuthModalOpen(true)}
-                className="mt-3 w-full py-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
-              >
-                Edit Profile
-              </button>
             </div>
 
-            {/* LinkedIn-Style Profile Analytics */}
+            {/* Profile Analytics */}
             <div className="border-t border-slate-100 dark:border-slate-800 px-4 py-3 space-y-2 text-xs">
               <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
                 <span className="flex items-center gap-1.5">
@@ -136,7 +118,7 @@ export const DashboardTab: React.FC = () => {
               </div>
             </div>
 
-            {/* Account Holder's Verified Skills Section */}
+            {/* Account Holder's Skills Section */}
             <div className="border-t border-slate-100 dark:border-slate-800 p-4 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-1">
@@ -152,7 +134,6 @@ export const DashboardTab: React.FC = () => {
                 </button>
               </div>
 
-              {/* Inline Skill Add Input */}
               {isAddingSkillInline && (
                 <form onSubmit={handleAddSkill} className="p-2.5 bg-slate-50 dark:bg-slate-800/80 rounded-xl space-y-2 border border-slate-200 dark:border-slate-700">
                   <input
@@ -177,7 +158,7 @@ export const DashboardTab: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setIsAddingSkillInline(false)}
-                        className="px-2 py-1 text-[11px] text-slate-500"
+                        className="px-2 py-1 text-[11px] text-slate-500 cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -192,7 +173,6 @@ export const DashboardTab: React.FC = () => {
                 </form>
               )}
 
-              {/* Skills Tags */}
               <div className="flex flex-wrap gap-1.5 pt-1 max-h-48 overflow-y-auto">
                 {user.skills.map((skill) => (
                   <span
@@ -211,63 +191,11 @@ export const DashboardTab: React.FC = () => {
                 ))}
               </div>
             </div>
-
-            {/* Quick Action in Left Profile Card */}
-            <div className="border-t border-slate-100 dark:border-slate-800 p-3 bg-slate-50 dark:bg-slate-850">
-              <button
-                onClick={() => startVideoMockInterview()}
-                className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-sm"
-              >
-                <Video className="w-4 h-4 text-rose-300 animate-pulse" />
-                <span>Video Mock Room</span>
-              </button>
-            </div>
           </div>
         </div>
 
-        {/* Center Column: Feed / Action Box / Top Matches (col-span-6) */}
+        {/* Center Column: Opportunities Matched for You (col-span-6) */}
         <div className="lg:col-span-6 space-y-4">
-          {/* Quick Action Prompt Box (LinkedIn Style Post/Action prompt) */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center shrink-0">
-                {user.name.charAt(0)}
-              </div>
-              <div
-                onClick={() => startVideoMockInterview()}
-                className="flex-1 px-4 py-2.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700/80 text-xs text-slate-500 dark:text-slate-400 font-medium cursor-pointer transition flex items-center justify-between"
-              >
-                <span>Ready to practice for your next interview, {user.name.split(' ')[0]}?</span>
-                <Sparkles className="w-3.5 h-3.5 text-blue-500" />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-around pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
-              <button
-                onClick={() => startVideoMockInterview()}
-                className="flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold cursor-pointer transition"
-              >
-                <Video className="w-4 h-4 text-rose-500" />
-                <span>Video Convocation</span>
-              </button>
-              <button
-                onClick={() => setActiveTab('skillgap')}
-                className="flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold cursor-pointer transition"
-              >
-                <Target className="w-4 h-4 text-purple-500" />
-                <span>Skill-Gap AI</span>
-              </button>
-              <button
-                onClick={() => setActiveTab('resume')}
-                className="flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold cursor-pointer transition"
-              >
-                <FileText className="w-4 h-4 text-blue-500" />
-                <span>Resume ATS</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Upcoming Interview Banner if scheduled */}
           {upcomingInterviewApp && (
             <div className="bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/15 border border-amber-500/30 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -288,11 +216,11 @@ export const DashboardTab: React.FC = () => {
               </div>
 
               <button
-                onClick={() => startVideoMockInterview(upcomingInterviewApp.opportunityTitle)}
+                onClick={() => setActiveTab('applications')}
                 className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs rounded-xl transition flex items-center gap-1.5 shrink-0 cursor-pointer shadow-sm"
               >
-                <Video className="w-3.5 h-3.5" />
-                <span>Join AI Video Prep</span>
+                <span>View Details</span>
+                <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
@@ -329,7 +257,10 @@ export const DashboardTab: React.FC = () => {
                       </div>
                       <div>
                         <h4
-                          onClick={() => setSelectedOpportunity(op)}
+                          onClick={() => {
+                            setAutoOpenApplyForm(false);
+                            setSelectedOpportunity(op);
+                          }}
                           className="font-bold text-sm text-slate-900 dark:text-white hover:text-blue-600 cursor-pointer transition line-clamp-1"
                         >
                           {op.title}
@@ -360,15 +291,6 @@ export const DashboardTab: React.FC = () => {
 
                     <div className="flex items-center gap-1.5">
                       <button
-                        onClick={() => startVideoMockInterview(op.title)}
-                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-rose-500 text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer"
-                        title="AI Mock Video Interview for this role"
-                      >
-                        <Video className="w-3 h-3 text-rose-500" />
-                        <span>Mock Prep</span>
-                      </button>
-
-                      <button
                         onClick={() => saveOpportunity(op)}
                         className={`p-1.5 rounded-lg border transition cursor-pointer ${
                           isSaved
@@ -381,7 +303,7 @@ export const DashboardTab: React.FC = () => {
                       </button>
 
                       <button
-                        onClick={() => setSelectedOpportunity(op)}
+                        onClick={() => openDirectApplication(op)}
                         className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold cursor-pointer shadow-xs transition"
                       >
                         Apply Now
@@ -394,33 +316,8 @@ export const DashboardTab: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Column: AI Video Convocation Spotlight & Skill Insights (col-span-3) */}
+        {/* Right Column: Target Readiness & Trending Skills (col-span-3) */}
         <div className="lg:col-span-3 space-y-4">
-          {/* Spotlight Card: Video Convocation Mock Preparation */}
-          <div className="bg-gradient-to-br from-slate-900 via-blue-950 to-indigo-950 border border-blue-800/60 rounded-2xl p-5 text-white shadow-md space-y-3">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-xl bg-rose-600 flex items-center justify-center">
-                <Video className="w-4 h-4 text-white" />
-              </div>
-              <div>
-                <h4 className="font-bold text-sm text-white">AI Video Convocation</h4>
-                <span className="text-[10px] text-emerald-400 font-semibold">Webcam & Voice Enabled</span>
-              </div>
-            </div>
-
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Practice real-time technical viva and behavioral rounds with our AI interviewer. Uses real microphone speech transcription and instant scoring.
-            </p>
-
-            <button
-              onClick={() => startVideoMockInterview()}
-              className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-rose-600 to-indigo-600 hover:from-rose-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-md"
-            >
-              <Video className="w-4 h-4" />
-              <span>Launch Video Mock Room</span>
-            </button>
-          </div>
-
           {/* Skill Readiness Card */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3">
             <div className="flex items-center justify-between">
@@ -446,7 +343,7 @@ export const DashboardTab: React.FC = () => {
                 onClick={() => setActiveTab('skillgap')}
                 className="w-full py-1.5 px-3 rounded-lg border border-purple-500 text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/40 text-xs font-semibold text-center transition cursor-pointer"
               >
-                Run AI Skill-Gap Analysis
+                Run Skill-Gap Analysis
               </button>
             </div>
           </div>
