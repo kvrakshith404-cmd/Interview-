@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useApp, validatePasswordCriteria } from '../context/AppContext';
+import { useIsAppMode } from '../lib/appMode';
 import { POPULAR_CAREER_PATHS } from '../data/mockData';
 import { UserSkill } from '../types';
 import {
@@ -88,6 +89,7 @@ function compressAvatarFile(file: File): Promise<string> {
 }
 
 export const AuthGate: React.FC = () => {
+  const isAppMode = useIsAppMode();
   const {
     needsOnboarding,
     pendingAuthDraft,
@@ -137,9 +139,8 @@ export const AuthGate: React.FC = () => {
   }, [needsOnboarding, pendingAuthDraft]);
 
   const criteria = validatePasswordCriteria(password);
-  const passwordValid =
-    criteria.minLength && criteria.hasUppercase && criteria.hasNumber && criteria.hasSymbol;
-  const emailValid = email.trim().includes('@') && email.trim().length >= 3;
+  const passwordValid = criteria.minLength;
+  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
   const handleAuthAction = (mode: 'signup' | 'signin') => {
     setAuthError('');
@@ -198,7 +199,19 @@ export const AuthGate: React.FC = () => {
       setStep1Error('Please select or enter your profession.');
       return;
     }
-    if (skills.length === 0) {
+
+    let finalSkills = skills;
+    const pendingSkill = skillInput.trim();
+    if (pendingSkill) {
+      const exists = skills.some((s) => s.name.toLowerCase() === pendingSkill.toLowerCase());
+      if (!exists) {
+        finalSkills = [...skills, { name: pendingSkill, level: skillLevel, category: 'Frontend' }];
+        setSkills(finalSkills);
+      }
+      setSkillInput('');
+    }
+
+    if (finalSkills.length === 0) {
       setStep1Error('Please add at least one skill to personalize your profile.');
       return;
     }
@@ -258,19 +271,23 @@ export const AuthGate: React.FC = () => {
   // RENDER ONBOARDING FLOW FOR NEW USERS
   if (needsOnboarding) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col justify-center py-8 px-4 sm:px-6 lg:px-8 font-sans">
+      <div
+        className={`min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col justify-center py-8 px-4 sm:px-6 lg:px-8 font-sans ${
+          isAppMode ? 'safe-area-top safe-area-bottom overflow-x-hidden select-none' : ''
+        }`}
+      >
         <div className="max-w-2xl w-full mx-auto">
           {/* Header */}
           <div className="flex items-center justify-between mb-6">
             <div className="flex items-center gap-2.5">
               <img
                 src="/assets/aistudio/image_f2ed3502.png"
-                alt="वृत्ति Siddhi logo"
+                alt={isAppMode ? 'Vritti Siddhi logo' : 'वृत्ति Siddhi logo'}
                 className="w-9 h-9 rounded-full object-cover shrink-0 shadow-xs"
               />
               <div>
                 <div className="font-bold text-base text-slate-900 dark:text-white leading-tight">
-                  वृत्ति Siddhi
+                  {isAppMode ? 'Vritti Siddhi' : 'वृत्ति Siddhi'}
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
                   {pendingAuthDraft?.email}
@@ -342,6 +359,7 @@ export const AuthGate: React.FC = () => {
           {onboardingStep === 1 && (
             <form
               onSubmit={handleStep1Continue}
+              noValidate
               className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm space-y-6"
             >
               <div>
@@ -549,6 +567,7 @@ export const AuthGate: React.FC = () => {
           {onboardingStep === 2 && (
             <form
               onSubmit={handleFinishSetup}
+              noValidate
               className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm space-y-6"
             >
               <div>
@@ -704,17 +723,21 @@ export const AuthGate: React.FC = () => {
 
   // RENDER STEP 1: OPENING SIGN UP / SIGN IN SCREEN
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col justify-center py-10 px-4 sm:px-6 lg:px-8 font-sans">
+    <div
+      className={`min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col justify-center py-10 px-4 sm:px-6 lg:px-8 font-sans ${
+        isAppMode ? 'safe-area-top safe-area-bottom overflow-x-hidden select-none' : ''
+      }`}
+    >
       <div className="max-w-md w-full mx-auto space-y-6">
         {/* Clean Brand Header */}
         <div className="flex items-center justify-center gap-2.5">
           <img
             src="/assets/aistudio/image_f2ed3502.png"
-            alt="वृत्ति Siddhi logo"
+            alt={isAppMode ? 'Vritti Siddhi logo' : 'वृत्ति Siddhi logo'}
             className="w-10 h-10 rounded-full object-cover shrink-0 shadow-xs"
           />
           <span className="font-bold text-xl tracking-tight text-slate-900 dark:text-white">
-            वृत्ति Siddhi
+            {isAppMode ? 'Vritti Siddhi' : 'वृत्ति Siddhi'}
           </span>
         </div>
 
@@ -736,7 +759,7 @@ export const AuthGate: React.FC = () => {
             </div>
           )}
 
-          <form onSubmit={handleEmailPasswordSubmit} className="space-y-4">
+          <form onSubmit={handleEmailPasswordSubmit} noValidate className="space-y-4">
             {/* Email */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -745,7 +768,7 @@ export const AuthGate: React.FC = () => {
               <div className="relative">
                 <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
-                  type="text"
+                  type="email"
                   inputMode="email"
                   autoComplete="email"
                   value={email}
@@ -754,13 +777,12 @@ export const AuthGate: React.FC = () => {
                     if (authError) setAuthError('');
                   }}
                   placeholder="you@example.com"
-                  required
                   className="w-full pl-10 pr-3.5 py-2.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
               {email.length > 0 && !emailValid && (
                 <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
-                  Email must include the @ symbol.
+                  Enter a valid email address (e.g. you@example.com).
                 </p>
               )}
             </div>
@@ -774,14 +796,13 @@ export const AuthGate: React.FC = () => {
                 <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type={showPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
+                  autoComplete="new-password"
                   value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);
                     if (authError) setAuthError('');
                   }}
-                  placeholder="Minimum 8 chars (A-Z, 0-9, symbol)"
-                  required
+                  placeholder="Minimum 6 characters"
                   className="w-full pl-10 pr-10 py-2.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
                 <button
@@ -798,12 +819,12 @@ export const AuthGate: React.FC = () => {
                 </button>
               </div>
 
-              {/* Live Password Criteria Checklist */}
+              {/* Password Criteria & Strength Tips */}
               <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 mt-2.5 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/70">
-                <CriteriaItem met={criteria.minLength} label="8+ characters" />
-                <CriteriaItem met={criteria.hasUppercase} label="1 uppercase (A-Z)" />
-                <CriteriaItem met={criteria.hasNumber} label="1 number (0-9)" />
-                <CriteriaItem met={criteria.hasSymbol} label="1 symbol (!@#$...)" />
+                <CriteriaItem met={criteria.minLength} label="6+ chars (required)" />
+                <CriteriaItem met={criteria.hasUppercase} label="Uppercase (optional)" />
+                <CriteriaItem met={criteria.hasNumber} label="Number (optional)" />
+                <CriteriaItem met={criteria.hasSymbol} label="Symbol (optional)" />
               </div>
             </div>
 
@@ -853,18 +874,22 @@ export const AuthGate: React.FC = () => {
             <div className="pt-2 space-y-2.5 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="submit"
-                disabled={authLoading || !emailValid || !passwordValid}
-                className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition cursor-pointer disabled:cursor-not-allowed shadow-xs"
+                disabled={authLoading}
+                className={`w-full py-2.5 px-4 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60 shadow-xs ${
+                  emailValid && passwordValid
+                    ? 'bg-blue-600 hover:bg-blue-500'
+                    : 'bg-blue-600/85 hover:bg-blue-600'
+                }`}
               >
-                <span>Sign Up</span>
+                <span>Sign Up (New Account)</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
 
               <button
                 type="button"
                 onClick={() => handleAuthAction('signin')}
-                disabled={authLoading || !emailValid || !passwordValid}
-                className="w-full py-2.5 px-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition cursor-pointer disabled:cursor-not-allowed"
+                disabled={authLoading}
+                className="w-full py-2.5 px-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition cursor-pointer"
               >
                 <span>Sign In</span>
                 <ArrowRight className="w-4 h-4" />

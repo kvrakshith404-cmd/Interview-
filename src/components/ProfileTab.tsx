@@ -118,15 +118,10 @@ export const ProfileTab: React.FC = () => {
       return;
     }
     const criteria = validatePasswordCriteria(newPassword);
-    if (
-      !criteria.minLength ||
-      !criteria.hasUppercase ||
-      !criteria.hasNumber ||
-      !criteria.hasSymbol
-    ) {
+    if (!criteria.minLength) {
       setPasswordFeedback({
         type: 'error',
-        text: 'Password must be at least 8 characters and include 1 uppercase letter, 1 number, and 1 symbol.',
+        text: 'Password must be at least 6 characters long.',
       });
       return;
     }
@@ -607,7 +602,7 @@ export const ProfileTab: React.FC = () => {
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Min 8 chars, 1 uppercase, 1 number, 1 symbol"
+                  placeholder="Minimum 6 characters"
                   required
                   className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />

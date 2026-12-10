@@ -26,3 +26,54 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+/* Native App Mode (Standalone PWA / iOS Standalone / Capacitor) ONLY */
+html.native-app-mode,
+html.native-app-mode body {
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.native-app-mode * {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.native-app-mode button,
+html.native-app-mode header,
+html.native-app-mode nav,
+html.native-app-mode [role="tab"],
+html.native-app-mode .select-none {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+html.native-app-mode input,
+html.native-app-mode textarea,
+html.native-app-mode select,
+html.native-app-mode [contenteditable="true"],
+html.native-app-mode .select-text {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.safe-area-top {
+  padding-top: env(safe-area-inset-top);
+}
+
+.safe-area-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+@keyframes sheetSlideUp {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+.animate-sheet-up {
+  animation: sheetSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+

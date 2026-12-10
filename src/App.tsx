@@ -5,6 +5,7 @@
 
 import React from 'react';
 import { AppProvider, useApp } from './context/AppContext';
+import { useIsAppMode } from './lib/appMode';
 import { Navbar } from './components/Navbar';
 import { BottomNav } from './components/BottomNav';
 import { DashboardTab } from './components/DashboardTab';
@@ -63,6 +64,7 @@ class ErrorBoundary extends React.Component<
 }
 
 const MainContent: React.FC = () => {
+  const isAppMode = useIsAppMode();
   const { isSignedIn, needsOnboarding, activeTab, setActiveTab } = useApp();
 
   if (!isSignedIn || needsOnboarding) {
@@ -70,12 +72,21 @@ const MainContent: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200 pb-16 sm:pb-18">
+    <div
+      className={`min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200 ${
+        isAppMode ? 'overflow-x-hidden select-none pb-24' : 'pb-16 sm:pb-18'
+      }`}
+    >
       <Navbar />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6">
+      <main
+        className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 ${
+          isAppMode ? 'pt-2 pb-24' : 'pt-6'
+        }`}
+      >
         {activeTab === 'dashboard' && <DashboardTab />}
         {activeTab === 'opportunities' && <OpportunitiesTab />}
+        {activeTab === 'saved' && <OpportunitiesTab savedOnly />}
         {activeTab === 'learning' && <LearningResourcesTab />}
         {activeTab === 'skillgap' && <SkillGapTab />}
         {activeTab === 'applications' && <ApplicationTrackerTab />}
@@ -87,8 +98,9 @@ const MainContent: React.FC = () => {
       <OpportunityDetailModal />
       <AIInterviewPrepModal />
 
-      {/* Universal Footer */}
-      <footer className="mt-auto bg-slate-900 border-t border-slate-800 text-slate-400 py-8 px-4 sm:px-6 lg:px-8 text-xs">
+      {/* Universal Footer (Browser mode only) */}
+      {!isAppMode && (
+        <footer className="mt-auto bg-slate-900 border-t border-slate-800 text-slate-400 py-8 px-4 sm:px-6 lg:px-8 text-xs">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6">
           <div className="space-y-1.5 text-center md:text-left">
             <div className="flex items-center justify-center md:justify-start gap-2">
@@ -137,9 +149,10 @@ const MainContent: React.FC = () => {
             </p>
           </div>
         </div>
-      </footer>
+        </footer>
+      )}
 
-      {/* Amazon-Style Persistent Bottom Navigation */}
+      {/* Persistent Bottom Navigation */}
       <BottomNav />
     </div>
   );

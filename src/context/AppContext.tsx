@@ -28,6 +28,9 @@ import {
 const AUTH_SESSION_KEY = 'youth_career_auth_session_v2';
 const ACTIVE_PROFILE_KEY = 'youth_career_user_profile_v2';
 const ACCOUNTS_REGISTRY_KEY = 'youth_career_accounts_v1';
+const APPLICATIONS_KEY_PREFIX = 'youth_career_applications_v2_';
+const LEGACY_APPLICATIONS_KEY = 'youth_career_applications';
+const SEED_APPLICATION_IDS = new Set(['app-seed-1', 'app-seed-2', 'app-seed-3']);
 
 const EMPTY_USER_PROFILE: UserProfile = {
   id: '',
@@ -66,12 +69,60 @@ function loadAccountsMap(): Record<string, UserProfile> {
   return {};
 }
 
+function safeSetLocalStorage(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function saveAccountToRegistry(profile: UserProfile) {
   if (!profile.email) return;
   const key = profile.email.trim().toLowerCase();
   const accounts = loadAccountsMap();
   accounts[key] = profile;
-  localStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(accounts));
+  if (!safeSetLocalStorage(ACCOUNTS_REGISTRY_KEY, JSON.stringify(accounts))) {
+    // Retry without large base64 avatar if browser storage quota is tight
+    const compactProfile: UserProfile = {
+      ...profile,
+      avatarUrl:
+        profile.avatarUrl && profile.avatarUrl.startsWith('data:')
+          ? undefined
+          : profile.avatarUrl,
+    };
+    accounts[key] = compactProfile;
+    safeSetLocalStorage(ACCOUNTS_REGISTRY_KEY, JSON.stringify(accounts));
+  }
+}
+
+function getAccountKey(profile?: Partial<UserProfile> | null): string {
+  const email = profile?.email?.trim().toLowerCase();
+  if (email) return email;
+  const id = profile?.id?.trim().toLowerCase();
+  return id || '';
+}
+
+function loadApplicationsForAccount(accountKey: string): ApplicationItem[] {
+  if (!accountKey) return [];
+  try {
+    const raw = localStorage.getItem(`${APPLICATIONS_KEY_PREFIX}${accountKey}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is ApplicationItem =>
+        Boolean(item && typeof item.id === 'string' && !SEED_APPLICATION_IDS.has(item.id))
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveApplicationsForAccount(accountKey: string, items: ApplicationItem[]) {
+  if (!accountKey) return;
+  safeSetLocalStorage(`${APPLICATIONS_KEY_PREFIX}${accountKey}`, JSON.stringify(items));
 }
 
 function formatNameFromEmail(email: string): string {
@@ -86,7 +137,7 @@ function formatNameFromEmail(email: string): string {
 
 export function validatePasswordCriteria(password: string) {
   return {
-    minLength: password.length >= 8,
+    minLength: password.length >= 6,
     hasUppercase: /[A-Z]/.test(password),
     hasNumber: /[0-9]/.test(password),
     hasSymbol: /[^A-Za-z0-9]/.test(password),
@@ -224,6 +275,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const remote = await loadUserFromFirestore(fbUser.uid);
         if (remote && remote.onboardingCompleted) {
           setUser((prev) => ({ ...prev, ...remote }));
+          setApplications(loadApplicationsForAccount(getAccountKey(remote)));
           saveAccountToRegistry(remote);
         }
       } catch {
@@ -239,58 +291,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // 3. Opportunities
   const [opportunities] = useState<Opportunity[]>(MOCK_OPPORTUNITIES);
 
-  // 4. Applications
+  // 4. Applications (scoped per signed-in account; new accounts always start empty)
   const [applications, setApplications] = useState<ApplicationItem[]>(() => {
-    const saved = localStorage.getItem('youth_career_applications');
-    if (saved) {
+    try {
+      localStorage.removeItem(LEGACY_APPLICATIONS_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    const hasSession = localStorage.getItem(AUTH_SESSION_KEY) === 'true';
+    const savedProfile = localStorage.getItem(ACTIVE_PROFILE_KEY);
+    if (hasSession && savedProfile) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(savedProfile) as UserProfile;
+        if (parsed && parsed.email && parsed.onboardingCompleted) {
+          return loadApplicationsForAccount(getAccountKey(parsed));
+        }
       } catch {
-        // fallback
+        // ignore corrupted profile
       }
     }
-    return [
-      {
-        id: 'app-seed-1',
-        opportunityId: 'op-01',
-        opportunityTitle: 'Frontend Engineering Intern',
-        company: 'Zomato Tech Hub',
-        type: 'Internship',
-        location: 'Bangalore / Remote-Friendly',
-        stipend: '₹35,000 / month',
-        status: 'Under Review',
-        appliedDate: '2026-10-26',
-        lastUpdated: '2026-10-28',
-        notes: 'Submitted resume and portfolio. Received automated confirmation email from talent acquisition.',
-      },
-      {
-        id: 'app-seed-2',
-        opportunityId: 'op-02',
-        opportunityTitle: 'Full Stack Web Developer Apprentice',
-        company: 'National Skill Development & Digital Mission',
-        type: 'Apprenticeship',
-        location: 'Hyderabad / Pan-India',
-        stipend: '₹20,000 / month',
-        status: 'Interview Scheduled',
-        appliedDate: '2026-10-24',
-        lastUpdated: '2026-10-29',
-        interviewDate: '2026-11-08T14:30',
-        notes: 'Round 1 technical screening cleared. Scheduled online technical interview with Lead Architect.',
-      },
-      {
-        id: 'app-seed-3',
-        opportunityId: 'op-06',
-        opportunityTitle: 'Regional Digital Fellow (Full Stack)',
-        company: 'Rural & Regional Innovation Network',
-        type: 'Internship',
-        location: 'Mangalore, Mysore & Tier-2 Centers',
-        stipend: '₹18,000 / month',
-        status: 'Applied',
-        appliedDate: '2026-10-28',
-        lastUpdated: '2026-10-28',
-        notes: 'Regional digital inclusion initiative. Application submitted for the summer cohort.',
-      },
-    ];
+    return [];
   });
 
   // 5. Learning Resources (preserve enrollment/completion while hydrating latest direct links)
@@ -380,8 +400,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [user, isSignedIn]);
 
   useEffect(() => {
-    localStorage.setItem('youth_career_applications', JSON.stringify(applications));
-  }, [applications]);
+    if (!isSignedIn) return;
+    const accountKey = getAccountKey(user);
+    if (!accountKey) return;
+    saveApplicationsForAccount(accountKey, applications);
+  }, [applications, isSignedIn, user.email, user.id]);
 
   useEffect(() => {
     localStorage.setItem('youth_career_learning_resources', JSON.stringify(learningResources));
@@ -398,22 +421,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     mode: 'signin' | 'signup'
   ): AuthActionResult => {
     const trimmedEmail = email.trim();
-    if (!trimmedEmail || !trimmedEmail.includes('@')) {
-      return { status: 'error', error: 'Please enter an email address containing @.' };
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!trimmedEmail || !emailPattern.test(trimmedEmail)) {
+      return { status: 'error', error: 'Please enter a valid email address (for example, name@example.com).' };
     }
 
-    const criteria = validatePasswordCriteria(password);
-    if (
-      !criteria.minLength ||
-      !criteria.hasUppercase ||
-      !criteria.hasNumber ||
-      !criteria.hasSymbol
-    ) {
+    if (!password || password.length < 6) {
       return {
         status: 'error',
-        error:
-          'Password must be at least 8 characters and include 1 uppercase letter, 1 number, and 1 symbol.',
+        error: 'Password must be at least 6 characters long.',
       };
+    }
+
+    // Clear any lingering Firebase Auth session from a different email before email/password onboarding
+    if (
+      auth.currentUser &&
+      auth.currentUser.email &&
+      auth.currentUser.email.trim().toLowerCase() !== trimmedEmail.toLowerCase()
+    ) {
+      firebaseSignOut(auth).catch(() => {});
     }
 
     const accounts = loadAccountsMap();
@@ -421,12 +447,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const existingAccount = accounts[key];
 
     if (existingAccount) {
-      if (existingAccount.password && existingAccount.password !== password) {
+      if (!existingAccount.password) {
+        if (mode === 'signin') {
+          return {
+            status: 'error',
+            error:
+              'This email was registered with Google Sign-In. Please click "Sign in with Google" or use Sign Up to set a password.',
+          };
+        }
+      } else if (existingAccount.password !== password) {
         return {
           status: 'error',
           error:
             mode === 'signup'
-              ? 'An account with this email already exists. Please enter its password or use Sign In.'
+              ? 'An account with this email already exists. Please enter its password or click Sign In.'
               : 'Incorrect password for this email address.',
         };
       }
@@ -434,18 +468,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const hydratedAccount: UserProfile = {
         ...existingAccount,
         password: existingAccount.password || password,
+        skills: Array.isArray(existingAccount.skills) ? existingAccount.skills : [],
+        lookingFor: Array.isArray(existingAccount.lookingFor) ? existingAccount.lookingFor : [],
       };
 
       if (hydratedAccount.onboardingCompleted) {
         setUser(hydratedAccount);
+        setApplications(loadApplicationsForAccount(getAccountKey(hydratedAccount)));
         setVideoInterviewRole(hydratedAccount.targetRole || 'Full Stack Developer');
         setResumeSkills(hydratedAccount.skills.map((s) => s.name));
         setIsSignedIn(true);
         setNeedsOnboarding(false);
         setPendingAuthDraft(null);
         setActiveTab('dashboard');
-        localStorage.setItem(AUTH_SESSION_KEY, 'true');
-        localStorage.setItem(ACTIVE_PROFILE_KEY, JSON.stringify(hydratedAccount));
+        safeSetLocalStorage(AUTH_SESSION_KEY, 'true');
+        safeSetLocalStorage(ACTIVE_PROFILE_KEY, JSON.stringify(hydratedAccount));
         setNotifications((prev) => [
           {
             id: `notif-${Date.now()}`,
@@ -466,7 +503,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { status: 'needs_onboarding' };
     }
 
-    // New user (both Sign In or Sign Up with any valid new email+password proceeds to onboarding)
+    // New user (Sign Up or Sign In with a brand-new email+password proceeds to onboarding)
     const draft: Partial<UserProfile> = {
       id: `usr_${Date.now()}`,
       email: trimmedEmail,
@@ -489,7 +526,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       let existingProfile: UserProfile | null = null;
       try {
-        existingProfile = await loadUserFromFirestore(fbUser.uid);
+        existingProfile = await Promise.race([
+          loadUserFromFirestore(fbUser.uid),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+        ]);
       } catch {
         // Fallback to local account registry if Firestore read fails
       }
@@ -505,8 +545,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id: fbUser.uid,
           email: fbEmail || existingProfile.email,
           avatarUrl: existingProfile.avatarUrl || fbUser.photoURL || undefined,
+          skills: Array.isArray(existingProfile.skills) ? existingProfile.skills : [],
+          lookingFor: Array.isArray(existingProfile.lookingFor) ? existingProfile.lookingFor : [],
         };
         setUser(hydrated);
+        setApplications(loadApplicationsForAccount(getAccountKey(hydrated)));
         saveAccountToRegistry(hydrated);
         setVideoInterviewRole(hydrated.targetRole || 'Full Stack Developer');
         setResumeSkills(hydrated.skills.map((s) => s.name));
@@ -514,8 +557,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setNeedsOnboarding(false);
         setPendingAuthDraft(null);
         setActiveTab('dashboard');
-        localStorage.setItem(AUTH_SESSION_KEY, 'true');
-        localStorage.setItem(ACTIVE_PROFILE_KEY, JSON.stringify(hydrated));
+        safeSetLocalStorage(AUTH_SESSION_KEY, 'true');
+        safeSetLocalStorage(ACTIVE_PROFILE_KEY, JSON.stringify(hydrated));
         setNotifications((prev) => [
           {
             id: `notif-${Date.now()}`,
@@ -542,14 +585,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsSignedIn(false);
       return { status: 'needs_onboarding' };
     } catch (error: unknown) {
-      const message =
-        error instanceof Error
-          ? error.message.includes('popup-closed-by-user')
-            ? 'Google sign-in popup was closed before finishing.'
-            : error.message.includes('popup-blocked')
-            ? 'Popup was blocked by your browser. Please allow popups for this site and try again.'
-            : error.message
-          : 'Google sign-in failed. Please try again.';
+      const rawMsg = error instanceof Error ? error.message : '';
+      const message = rawMsg.includes('popup-closed-by-user') || rawMsg.includes('cancelled-popup-request')
+        ? 'Google sign-in popup was closed before finishing. Please try again.'
+        : rawMsg.includes('popup-blocked')
+        ? 'Popup was blocked by your browser. Allow popups for this site or sign up with your email and password above.'
+        : rawMsg.includes('unauthorized-domain')
+        ? 'Google sign-in is not authorized on this preview domain. Please sign up with your email and password above.'
+        : rawMsg.includes('network-request-failed')
+        ? 'Network connection issue during Google sign-in. Please check your internet or sign up with email above.'
+        : rawMsg || 'Google sign-in failed. Please try signing up with email and password above.';
       return { status: 'error', error: message };
     } finally {
       setAuthLoading(false);
@@ -592,18 +637,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     saveAccountToRegistry(completedUser);
-    localStorage.setItem(ACTIVE_PROFILE_KEY, JSON.stringify(completedUser));
-    localStorage.setItem(AUTH_SESSION_KEY, 'true');
+    saveApplicationsForAccount(getAccountKey(completedUser), []);
+    if (!safeSetLocalStorage(ACTIVE_PROFILE_KEY, JSON.stringify(completedUser))) {
+      safeSetLocalStorage(
+        ACTIVE_PROFILE_KEY,
+        JSON.stringify({
+          ...completedUser,
+          avatarUrl:
+            completedUser.avatarUrl && completedUser.avatarUrl.startsWith('data:')
+              ? undefined
+              : completedUser.avatarUrl,
+        })
+      );
+    }
+    safeSetLocalStorage(AUTH_SESSION_KEY, 'true');
 
-    if (auth.currentUser) {
+    if (auth.currentUser && auth.currentUser.uid === completedUser.id) {
       try {
-        await saveUserToFirestore(auth.currentUser.uid, completedUser);
+        await Promise.race([
+          saveUserToFirestore(auth.currentUser.uid, completedUser),
+          new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+        ]);
       } catch {
         // Structured Firestore error already logged by handleFirestoreError
       }
     }
 
     setUser(completedUser);
+    setApplications([]);
     setVideoInterviewRole(resolvedRole);
     setResumeSkills(completedUser.skills.map((s) => s.name));
     setPendingAuthDraft(null);
@@ -628,6 +689,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPendingAuthDraft(null);
     setNeedsOnboarding(false);
     setIsSignedIn(false);
+    setApplications([]);
+    setNotifications([]);
     localStorage.setItem(AUTH_SESSION_KEY, 'false');
     try {
       if (auth.currentUser) {
@@ -645,6 +708,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setNeedsOnboarding(false);
     setPendingAuthDraft(null);
     setUser(EMPTY_USER_PROFILE);
+    setApplications([]);
+    setNotifications([]);
     setActiveTab('dashboard');
     try {
       if (auth.currentUser) {
