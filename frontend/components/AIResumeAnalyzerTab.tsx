@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { ResumeRecord } from '../types';
+import { ResumeRecord } from '../../shared/types';
 import {
   FileText,
   Sparkles,

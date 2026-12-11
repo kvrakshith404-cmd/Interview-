@@ -5,7 +5,7 @@ import type {
   OpportunityType,
   VerificationStatus,
   WorkMode,
-} from '../src/types';
+} from '../shared/types';
 
 interface CachedFeed {
   jobs: Opportunity[];

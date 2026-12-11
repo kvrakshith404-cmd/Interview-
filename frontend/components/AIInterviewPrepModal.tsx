@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { MockInterviewDifficulty } from '../types';
+import { MockInterviewDifficulty } from '../../shared/types';
 import {
   X,
   Sparkles,

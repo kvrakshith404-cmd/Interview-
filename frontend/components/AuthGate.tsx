@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useApp, validatePasswordCriteria } from '../context/AppContext';
 import { useIsAppMode } from '../lib/appMode';
-import { POPULAR_CAREER_PATHS } from '../data/mockData';
-import { UserSkill } from '../types';
+import { POPULAR_CAREER_PATHS } from '../../database/mockData';
+import { UserSkill } from '../../shared/types';
 import {
   Mail,
   Lock,

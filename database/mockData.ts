@@ -1,4 +1,4 @@
-import { LearningResource, UserProfile } from '../types';
+import { LearningResource, UserProfile } from '../shared/types';
 
 export const POPULAR_CAREER_PATHS = [
   'Full Stack Developer',

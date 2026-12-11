@@ -26,8 +26,8 @@ import {
   MockInterviewSession,
   SkillGapReport,
   SkillGapResult,
-} from '../types';
-import { MOCK_LEARNING_RESOURCES } from '../data/mockData';
+} from '../../shared/types';
+import { MOCK_LEARNING_RESOURCES } from '../../database/mockData';
 import {
   auth,
   googleProvider,
@@ -53,7 +53,7 @@ import {
   loadLearningProgressFromFirestore,
   saveLearningProgressToFirestore,
   sanitizeFirestoreId,
-} from '../lib/firebase';
+} from '../../database/firebase';
 
 const LEGACY_KEYS_TO_MIGRATE = {
   AUTH_SESSION: 'youth_career_auth_session_v2',

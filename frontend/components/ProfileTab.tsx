@@ -5,7 +5,7 @@ import {
   EmailAuthProvider,
   sendPasswordResetEmail,
 } from 'firebase/auth';
-import { auth } from '../lib/firebase';
+import { auth } from '../../database/firebase';
 import { useApp, validatePasswordCriteria } from '../context/AppContext';
 import {
   User,
@@ -32,8 +32,8 @@ import {
   Building2,
   Loader2,
 } from 'lucide-react';
-import { POPULAR_CAREER_PATHS, SKILL_CATEGORIES } from '../data/mockData';
-import { ProjectItem, UserProfile, UserSkill, WorkExperienceItem } from '../types';
+import { POPULAR_CAREER_PATHS, SKILL_CATEGORIES } from '../../database/mockData';
+import { ProjectItem, UserProfile, UserSkill, WorkExperienceItem } from '../../shared/types';
 
 export const ProfileTab: React.FC = () => {
   const {

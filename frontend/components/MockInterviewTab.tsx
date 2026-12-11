@@ -36,7 +36,7 @@ import {
   MockInterviewStage,
   VideoAnswerEvaluation,
   VideoMockQuestion,
-} from '../types';
+} from '../../shared/types';
 
 const APTITUDE_STORAGE_KEY = 'youth_aptitude_asked_questions';
 const CODING_SEEN_KEY = 'youth_coding_seen_titles';

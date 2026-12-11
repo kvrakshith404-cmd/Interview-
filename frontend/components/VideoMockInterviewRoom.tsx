@@ -21,7 +21,7 @@ import {
   TrendingUp,
   FileCheck,
 } from 'lucide-react';
-import { VideoMockQuestion, VideoAnswerEvaluation, MockInterviewDifficulty } from '../types';
+import { VideoMockQuestion, VideoAnswerEvaluation, MockInterviewDifficulty } from '../../shared/types';
 
 const MOCK_QUESTIONS_DATABASE: Record<string, VideoMockQuestion[]> = {
   'Full Stack Developer': [

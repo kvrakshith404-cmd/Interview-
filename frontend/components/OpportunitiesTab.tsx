@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { useIsAppMode } from '../lib/appMode';
-import { Opportunity, VerificationStatus } from '../types';
+import { Opportunity, VerificationStatus } from '../../shared/types';
 import {
   Search,
   MapPin,

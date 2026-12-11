@@ -19,8 +19,8 @@ import {
   ExternalLink,
   PlayCircle,
 } from 'lucide-react';
-import { getDirectSkillVideoUrl, POPULAR_CAREER_PATHS, SKILL_CATEGORIES } from '../data/mockData';
-import { SkillGapResult, UserSkill } from '../types';
+import { getDirectSkillVideoUrl, POPULAR_CAREER_PATHS, SKILL_CATEGORIES } from '../../database/mockData';
+import { SkillGapResult, UserSkill } from '../../shared/types';
 
 export const SkillGapTab: React.FC = () => {
   const {

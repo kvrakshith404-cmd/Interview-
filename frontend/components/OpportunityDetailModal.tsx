@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { getVerificationMeta } from './OpportunitiesTab';
-import { OpportunityIntegrationCapability } from '../types';
+import { OpportunityIntegrationCapability } from '../../shared/types';
 import {
   X,
   Building2,

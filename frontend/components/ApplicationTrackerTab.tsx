@@ -13,7 +13,7 @@ import {
   Plus,
   ExternalLink,
 } from 'lucide-react';
-import { ApplicationItem, ApplicationStatus, Opportunity } from '../types';
+import { ApplicationItem, ApplicationStatus, Opportunity } from '../../shared/types';
 
 const STATUS_COLUMNS: { status: ApplicationStatus; title: string; color: string; badgeBg: string }[] = [
   { status: 'Saved', title: 'Saved', color: 'border-slate-300 dark:border-slate-700', badgeBg: 'bg-slate-500/10 text-slate-700 dark:text-slate-300' },

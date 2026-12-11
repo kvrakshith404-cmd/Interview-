@@ -22,7 +22,7 @@ import {
   limit,
   serverTimestamp,
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import firebaseConfig from '../firebase-applet-config.json';
 import {
   AIJobMatchAnalysis,
   ApplicationItem,
@@ -40,7 +40,7 @@ import {
   VerificationStatus,
   WorkExperienceItem,
   WorkMode,
-} from '../types';
+} from '../shared/types';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
