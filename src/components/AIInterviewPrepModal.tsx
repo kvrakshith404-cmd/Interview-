@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
+import { MockInterviewDifficulty } from '../types';
 import {
   X,
   Sparkles,
@@ -18,9 +19,11 @@ export const AIInterviewPrepModal: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [prepData, setPrepData] = useState<any>(null);
   const [activeQuestionIndex, setActiveQuestionIndex] = useState(0);
+  const [difficulty, setDifficulty] = useState<MockInterviewDifficulty>('Intermediate');
 
-  const fetchInterviewQuestions = async () => {
+  const fetchInterviewQuestions = async (diffOverride?: MockInterviewDifficulty) => {
     if (!interviewTarget) return;
+    const activeDifficulty = diffOverride || difficulty;
     setLoading(true);
     try {
       const response = await fetch('/api/ai/interview-prep', {
@@ -30,6 +33,7 @@ export const AIInterviewPrepModal: React.FC = () => {
           roleTitle: interviewTarget.title,
           company: interviewTarget.company,
           keySkills: interviewTarget.skillsRequired,
+          difficulty: activeDifficulty,
         }),
       });
 
@@ -124,11 +128,33 @@ export const AIInterviewPrepModal: React.FC = () => {
           <h2 className="text-xl font-extrabold text-white">
             Interview Prep: {interviewTarget.title}
           </h2>
-          <div className="flex items-center gap-2 text-xs text-slate-300 mt-1">
-            <Building2 className="w-3.5 h-3.5 text-amber-400" />
-            <span>{interviewTarget.company}</span>
-            <span>•</span>
-            <span>Skills: {interviewTarget.skillsRequired.slice(0, 4).join(', ')}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300 mt-1">
+            <div className="flex items-center gap-2">
+              <Building2 className="w-3.5 h-3.5 text-amber-400" />
+              <span>{interviewTarget.company}</span>
+              <span>•</span>
+              <span>Skills: {interviewTarget.skillsRequired.slice(0, 4).join(', ')}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {(['Beginner', 'Intermediate', 'Hard'] as MockInterviewDifficulty[]).map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => {
+                    setDifficulty(lvl);
+                    setActiveQuestionIndex(0);
+                    void fetchInterviewQuestions(lvl);
+                  }}
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition cursor-pointer ${
+                    difficulty === lvl
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                  }`}
+                >
+                  {lvl}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -223,12 +249,12 @@ export const AIInterviewPrepModal: React.FC = () => {
         {/* Footer */}
         <div className="p-4 bg-slate-50 dark:bg-slate-800 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <button
-            onClick={fetchInterviewQuestions}
+            onClick={() => void fetchInterviewQuestions()}
             disabled={loading}
             className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center gap-1.5 cursor-pointer font-medium"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Regenerate Questions</span>
+            <span>Regenerate ({difficulty})</span>
           </button>
 
           <button

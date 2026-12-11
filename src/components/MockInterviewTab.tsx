@@ -32,6 +32,7 @@ import {
   AptitudeQuestion,
   CodingEvaluationResult,
   CodingProblem,
+  MockInterviewDifficulty,
   MockInterviewStage,
   VideoAnswerEvaluation,
   VideoMockQuestion,
@@ -52,6 +53,8 @@ export const MockInterviewTab: React.FC = () => {
     setResumeSkills,
     videoInterviewRole,
     setVideoInterviewRole,
+    interviewHistory,
+    saveCompletedInterviewSession,
   } = useApp();
 
   // =========================================================================
@@ -384,6 +387,7 @@ EDUCATION:
     meta?: string;
   }
 
+  const [interviewDifficulty, setInterviewDifficulty] = useState<MockInterviewDifficulty>('Intermediate');
   const [interviewQuestions, setInterviewQuestions] = useState<VideoMockQuestion[]>([]);
   const [loadingInterviewQ, setLoadingInterviewQ] = useState(false);
   const [currentQIdx, setCurrentQIdx] = useState(0);
@@ -402,7 +406,7 @@ EDUCATION:
   const [isEvaluatingAnswer, setIsEvaluatingAnswer] = useState(false);
   const [answerEvaluation, setAnswerEvaluation] = useState<VideoAnswerEvaluation | null>(null);
   const [sessionResults, setSessionResults] = useState<
-    Array<{ question: VideoMockQuestion; eval: VideoAnswerEvaluation }>
+    Array<{ question: VideoMockQuestion; answer: string; eval: VideoAnswerEvaluation }>
   >([]);
   const [interviewComplete, setInterviewComplete] = useState(false);
   const [earlyConcluded, setEarlyConcluded] = useState(false);
@@ -411,6 +415,7 @@ EDUCATION:
   const [needsAudioUnlock, setNeedsAudioUnlock] = useState(false);
   const [voiceModeLabel, setVoiceModeLabel] = useState<'speech' | 'live_ai' | ''>('');
   const [hrMessages, setHrMessages] = useState<HrChatMessage[]>([]);
+  const savedInterviewSessionRef = useRef(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -921,8 +926,13 @@ EDUCATION:
     return hasVideo || micReady;
   };
 
-  const loadTailoredInterviewQuestions = async (roleOverride?: string) => {
+  const loadTailoredInterviewQuestions = async (
+    roleOverride?: string,
+    difficultyOverride?: MockInterviewDifficulty
+  ) => {
     const resolvedRole = roleOverride || videoInterviewRole || user.targetRole;
+    const resolvedDifficulty = difficultyOverride || interviewDifficulty;
+    savedInterviewSessionRef.current = false;
     setLoadingInterviewQ(true);
     setInterviewComplete(false);
     setEarlyConcluded(false);
@@ -942,6 +952,7 @@ EDUCATION:
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           targetRole: resolvedRole,
+          difficulty: resolvedDifficulty,
           resumeSkills,
           profileSkills: user.skills.map((s) => s.name),
           resumeText: localResumeText,
@@ -1537,6 +1548,7 @@ EDUCATION:
         body: JSON.stringify({
           candidateName: user.name,
           targetRole: videoInterviewRole || user.targetRole,
+          difficulty: interviewDifficulty,
           skills: combinedInterviewSkills,
           resumeText: localResumeText,
           questionType: currentInterviewQ.type,
@@ -1556,7 +1568,9 @@ EDUCATION:
         const evalPayload: VideoAnswerEvaluation = {
           score: Number(reply.score || 70),
           confidenceRating: String(reply.confidenceRating || 'Good'),
+          relevance: Number(reply.relevance ?? reply.score ?? 70),
           technicalAccuracy: Number(reply.technicalAccuracy || reply.score || 70),
+          completeness: Number(reply.completeness ?? reply.score ?? 70),
           communicationClarity: Number(reply.communicationClarity || reply.score || 72),
           positiveFeedback: String(reply.positiveFeedback || ''),
           areasForImprovement: String(reply.areasForImprovement || ''),
@@ -1564,10 +1578,11 @@ EDUCATION:
         };
 
         setAnswerEvaluation(evalPayload);
-        setSessionResults((prev) => {
-          const filtered = prev.filter((item) => item.question.id !== currentInterviewQ.id);
-          return [...filtered, { question: currentInterviewQ, eval: evalPayload }];
-        });
+        const nextSessionResults = [
+          ...sessionResults.filter((item) => item.question.id !== currentInterviewQ.id),
+          { question: currentInterviewQ, answer: combinedAnswer, eval: evalPayload },
+        ];
+        setSessionResults(nextSessionResults);
 
         const hrCombinedText = `${reply.hrReaction} ${reply.followUpOrTransition}`.trim();
         const action = String(
@@ -1625,16 +1640,53 @@ EDUCATION:
 
         speakHRText(hrCombinedText);
 
-        if (isConcluding) {
+        const finalizeInterviewAndPersist = (endedEarly: boolean) => {
           setFollowUpCount(0);
-          setEarlyConcluded(action === 'conclude_early' || Boolean(reply.earlyConcluded));
+          setEarlyConcluded(endedEarly);
           setInterviewComplete(true);
+          if (!savedInterviewSessionRef.current && nextSessionResults.length > 0) {
+            savedInterviewSessionRef.current = true;
+            const totalScore = Math.round(
+              nextSessionResults.reduce((acc, item) => acc + item.eval.score, 0) /
+                nextSessionResults.length
+            );
+            const summaryFeedback = nextSessionResults
+              .map((item, i) => `Q${i + 1}: ${item.eval.areasForImprovement || item.eval.positiveFeedback}`)
+              .filter(Boolean)
+              .slice(0, 3)
+              .join(' | ');
+            void saveCompletedInterviewSession({
+              interviewId: `int-${Date.now()}`,
+              jobRole: videoInterviewRole || user.targetRole || 'Full Stack Developer',
+              difficulty: interviewDifficulty,
+              questions: nextSessionResults.map((r) => r.question.question),
+              answers: nextSessionResults.map((r) => r.answer),
+              individualScores: nextSessionResults.map((r, idx) => ({
+                questionIndex: idx,
+                questionType: r.question.type,
+                score: r.eval.score,
+                relevance: r.eval.relevance,
+                technicalAccuracy: r.eval.technicalAccuracy,
+                completeness: r.eval.completeness,
+                communicationClarity: r.eval.communicationClarity,
+              })),
+              totalScore,
+              feedback: summaryFeedback || `Completed ${nextSessionResults.length} interview rounds.`,
+              createdAt: new Date().toISOString(),
+            });
+          }
+        };
+
+        if (isConcluding) {
+          finalizeInterviewAndPersist(
+            action === 'conclude_early' || Boolean(reply.earlyConcluded)
+          );
         } else if (shouldAdvance) {
           setFollowUpCount(0);
           if (resolvedNextQuestion) {
             setCurrentQIdx((prev) => prev + 1);
           } else {
-            setInterviewComplete(true);
+            finalizeInterviewAndPersist(false);
           }
         } else {
           setFollowUpCount((prev) => prev + 1);
@@ -2469,7 +2521,7 @@ EDUCATION:
                 value={videoInterviewRole || user.targetRole}
                 onChange={(e) => {
                   setVideoInterviewRole(e.target.value);
-                  loadTailoredInterviewQuestions(e.target.value);
+                  void loadTailoredInterviewQuestions(e.target.value, interviewDifficulty);
                 }}
                 className="px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white cursor-pointer"
               >
@@ -2480,6 +2532,24 @@ EDUCATION:
                 <option value="Mobile App Developer">Mobile App Developer</option>
                 <option value="AI/ML Engineer">AI/ML Engineer</option>
                 <option value="UI/UX Designer">UI/UX Designer</option>
+              </select>
+
+              <select
+                aria-label="Interview Difficulty"
+                value={interviewDifficulty}
+                onChange={(e) => {
+                  const nextDiff = e.target.value as MockInterviewDifficulty;
+                  setInterviewDifficulty(nextDiff);
+                  void loadTailoredInterviewQuestions(
+                    videoInterviewRole || user.targetRole,
+                    nextDiff
+                  );
+                }}
+                className="px-2.5 py-1.5 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white cursor-pointer"
+              >
+                <option value="Beginner">Difficulty: Beginner</option>
+                <option value="Intermediate">Difficulty: Intermediate</option>
+                <option value="Hard">Difficulty: Hard</option>
               </select>
 
               <button
@@ -2724,7 +2794,7 @@ EDUCATION:
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-amber-600 dark:text-amber-400'
                       }`}>
-                        {res.eval.score} / 100 · {res.eval.confidenceRating}
+                        {res.eval.score} / 100 · Rel {res.eval.relevance ?? res.eval.score}% · Tech {res.eval.technicalAccuracy}% · Comp {res.eval.completeness ?? res.eval.score}%
                       </span>
                     </div>
                     <p className="text-slate-900 dark:text-slate-100 font-medium">{res.question.question}</p>
@@ -3051,15 +3121,29 @@ EDUCATION:
 
               {/* ZONE 3 (ALWAYS BELOW LIVE CHAT & MIC): RESPONSE FEEDBACK CHECK PANEL */}
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 text-xs">
-                <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
                   <span className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     <Award className="w-4 h-4 text-amber-500" />
-                    Response Evaluation & Coaching Notes
+                    Response Evaluation & Coaching Notes ({interviewDifficulty})
                   </span>
                   {answerEvaluation ? (
-                    <span className="font-bold tabular-nums text-blue-600 dark:text-blue-400">
-                      Latest Score: {answerEvaluation.score} / 100 · {answerEvaluation.confidenceRating}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold tabular-nums">
+                      <span className="text-blue-600 dark:text-blue-400">
+                        Score: {answerEvaluation.score}/100
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                        Relevance: {answerEvaluation.relevance ?? answerEvaluation.score}%
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                        Technical: {answerEvaluation.technicalAccuracy}%
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                        Completeness: {answerEvaluation.completeness ?? answerEvaluation.score}%
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                        Clarity: {answerEvaluation.communicationClarity}%
+                      </span>
+                    </div>
                   ) : (
                     <span className="text-[11px] text-slate-400">
                       Live evaluation updates below after each reply
@@ -3096,6 +3180,50 @@ EDUCATION:
               </div>
             </div>
           ) : null}
+
+          {/* Past Mock Interview Sessions History (Firestore) */}
+          {interviewHistory.length > 0 && (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                  <Award className="w-4 h-4 text-amber-500" />
+                  Past Mock Interview History ({interviewHistory.length})
+                </h3>
+                <span className="text-[11px] text-slate-400">Saved automatically to Firebase</span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {interviewHistory.slice(0, 6).map((item) => (
+                  <div
+                    key={item.interviewId}
+                    className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900 dark:text-white truncate">
+                        {item.jobRole}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold text-[11px] shrink-0">
+                        {item.totalScore}%
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-700 font-semibold">
+                        {item.difficulty}
+                      </span>
+                      <span>{item.questions.length} Questions</span>
+                      {item.createdAt && (
+                        <span>· {new Date(item.createdAt).toLocaleDateString()}</span>
+                      )}
+                    </div>
+                    {item.feedback && (
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">
+                        {item.feedback}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

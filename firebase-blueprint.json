@@ -2,7 +2,7 @@
   "entities": {
     "UserAccount": {
       "title": "UserAccount",
-      "description": "Authenticated user account, onboarding preferences, contact info, and verified career skills.",
+      "description": "Centralized candidate profile, onboarding preferences, contact details, education, work experience, projects, active resume pointer, and verified skills.",
       "type": "object",
       "properties": {
         "uid": {
@@ -27,7 +27,7 @@
         },
         "profession": {
           "type": "string",
-          "description": "Current profession or status (e.g. Student, Software Engineer).",
+          "description": "Current profession or status.",
           "maxLength": 100
         },
         "phone": {
@@ -98,6 +98,34 @@
           "type": "array",
           "description": "User's verified technical and professional skills."
         },
+        "workExperience": {
+          "type": "array",
+          "description": "User's structured work/internship experience entries."
+        },
+        "projects": {
+          "type": "array",
+          "description": "User's structured portfolio project entries."
+        },
+        "activeResumeId": {
+          "type": "string",
+          "description": "ID of active uploaded resume record.",
+          "maxLength": 128
+        },
+        "activeResumeName": {
+          "type": "string",
+          "description": "File name of active uploaded resume.",
+          "maxLength": 200
+        },
+        "activeResumeUrl": {
+          "type": "string",
+          "description": "Download URL of active uploaded resume in Firebase Storage.",
+          "maxLength": 1000
+        },
+        "lastLogin": {
+          "type": "string",
+          "description": "ISO timestamp of most recent login.",
+          "maxLength": 64
+        },
         "onboardingCompleted": {
           "type": "boolean",
           "description": "Whether multi-step onboarding has been completed."
@@ -124,6 +152,503 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ResumeRecord": {
+      "title": "ResumeRecord",
+      "description": "Uploaded resume file reference in Firebase Storage paired with Gemini ATS analysis, extracted skills, and extracted experience.",
+      "type": "object",
+      "properties": {
+        "resumeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "fileURL": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "storagePath": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "targetRole": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "extractedText": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "extractedSkills": {
+          "type": "array"
+        },
+        "extractedExperience": {
+          "type": "array"
+        },
+        "resumeScore": {
+          "type": "number"
+        },
+        "verdict": {
+          "type": "string",
+          "maxLength": 250
+        },
+        "keyStrengths": {
+          "type": "array"
+        },
+        "criticalMissingKeywords": {
+          "type": "array"
+        },
+        "suggestions": {
+          "type": "array"
+        },
+        "improvedSummaryDraft": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "resumeId",
+        "uid",
+        "fileName",
+        "extractedSkills",
+        "resumeScore",
+        "suggestions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JobApplicationRecord": {
+      "title": "JobApplicationRecord",
+      "description": "Saved, started, or submitted real-time job/internship listing snapshot and tracker state owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "opportunityId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "opportunityTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "company": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "stipend": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Saved",
+            "Application Started",
+            "Application Submitted",
+            "Under Review",
+            "Interview",
+            "Rejected",
+            "Accepted"
+          ]
+        },
+        "appliedDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "appliedTimestamp": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "lastUpdated": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "interviewDate": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "applyUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "sourceName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "integrationType": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "mode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "postedDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "deadline": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "verificationStatus": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "skillsRequired": {
+          "type": "array"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2500
+        },
+        "eligibility": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "experienceLevel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "opportunityId",
+        "opportunityTitle",
+        "company",
+        "type",
+        "status",
+        "appliedDate",
+        "lastUpdated",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JobMatchAnalysis": {
+      "title": "JobMatchAnalysis",
+      "description": "Gemini AI resume-to-job compatibility score, match explanation, skill gaps, and tailoring suggestions persisted per user and job.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jobId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jobTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "company": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "sourceName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "applyUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "compatibilityScore": {
+          "type": "number"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "whyMatch": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "matchedSkills": {
+          "type": "array"
+        },
+        "missingSkills": {
+          "type": "array"
+        },
+        "resumeTailoringTips": {
+          "type": "array"
+        },
+        "analyzedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "jobId",
+        "jobTitle",
+        "company",
+        "compatibilityScore",
+        "whyMatch",
+        "matchedSkills",
+        "missingSkills",
+        "resumeTailoringTips",
+        "analyzedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MockInterviewSession": {
+      "title": "MockInterviewSession",
+      "description": "Completed AI mock interview session with difficulty level, candidate answers, multi-metric scoring, and feedback.",
+      "type": "object",
+      "properties": {
+        "interviewId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jobRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["Beginner", "Intermediate", "Hard"]
+        },
+        "questions": {
+          "type": "array"
+        },
+        "answers": {
+          "type": "array"
+        },
+        "individualScores": {
+          "type": "array"
+        },
+        "totalScore": {
+          "type": "number"
+        },
+        "feedback": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "interviewId",
+        "uid",
+        "jobRole",
+        "difficulty",
+        "questions",
+        "answers",
+        "individualScores",
+        "totalScore",
+        "feedback",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SkillGapReport": {
+      "title": "SkillGapReport",
+      "description": "Persisted Gemini skill-gap analysis report, missing competencies, readiness score, and 6-week learning roadmap.",
+      "type": "object",
+      "properties": {
+        "reportId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetJobRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "currentSkills": {
+          "type": "array"
+        },
+        "requiredSkills": {
+          "type": "array"
+        },
+        "missingSkills": {
+          "type": "array"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "learningRoadmap": {
+          "type": "array"
+        },
+        "readinessScore": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "reportId",
+        "uid",
+        "targetJobRole",
+        "currentSkills",
+        "requiredSkills",
+        "missingSkills",
+        "learningRoadmap",
+        "readinessScore",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LearningProgressRecord": {
+      "title": "LearningProgressRecord",
+      "description": "User enrollment and mastery status for a curated learning resource synced across devices.",
+      "type": "object",
+      "properties": {
+        "progressId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "resourceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "skillCovered": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "enrolled": {
+          "type": "boolean"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "progressId",
+        "uid",
+        "resourceId",
+        "title",
+        "skillCovered",
+        "enrolled",
+        "completed",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -131,7 +656,43 @@
       "schema": {
         "$ref": "#/entities/UserAccount"
       },
-      "description": "Owner-isolated user profile document storing onboarding details, contact info, and skills."
+      "description": "Owner-isolated candidate profile document storing contact info, education, work experience, projects, resume link, and skills."
+    },
+    "/users/{userId}/resumes/{resumeId}": {
+      "schema": {
+        "$ref": "#/entities/ResumeRecord"
+      },
+      "description": "Owner-isolated subcollection storing uploaded resume file URLs, extracted skills/experience, ATS scores, and recommendations."
+    },
+    "/users/{userId}/applications/{applicationId}": {
+      "schema": {
+        "$ref": "#/entities/JobApplicationRecord"
+      },
+      "description": "Owner-isolated subcollection storing saved/started/submitted real-time job applications and tracker pipeline state."
+    },
+    "/users/{userId}/jobAnalyses/{jobId}": {
+      "schema": {
+        "$ref": "#/entities/JobMatchAnalysis"
+      },
+      "description": "Owner-isolated subcollection storing Gemini resume-to-job compatibility analyses and skill-gap reports."
+    },
+    "/users/{userId}/mockInterviews/{interviewId}": {
+      "schema": {
+        "$ref": "#/entities/MockInterviewSession"
+      },
+      "description": "Owner-isolated subcollection storing completed AI mock interview transcripts, multi-metric scores, and feedback."
+    },
+    "/users/{userId}/skillGapReports/{reportId}": {
+      "schema": {
+        "$ref": "#/entities/SkillGapReport"
+      },
+      "description": "Owner-isolated subcollection storing Gemini skill-gap reports and 6-week learning roadmaps."
+    },
+    "/users/{userId}/learningProgress/{progressId}": {
+      "schema": {
+        "$ref": "#/entities/LearningProgressRecord"
+      },
+      "description": "Owner-isolated subcollection storing course enrollment and completion progress across devices."
     }
   }
 }

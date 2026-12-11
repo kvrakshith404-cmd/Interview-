@@ -31,6 +31,8 @@ export const SkillGapTab: React.FC = () => {
     setActiveTab,
     learningResources,
     openLearningForSkill,
+    skillGapReports,
+    saveSkillGapReportFromResult,
   } = useApp();
 
   const [selectedRole, setSelectedRole] = useState<string>(user.targetRole || POPULAR_CAREER_PATHS[0]);
@@ -44,7 +46,7 @@ export const SkillGapTab: React.FC = () => {
   const [newSkillCategory, setNewSkillCategory] = useState<any>('Backend');
 
   // Trigger analysis
-  const runSkillGapAnalysis = async (roleToAnalyze: string) => {
+  const runSkillGapAnalysis = async (roleToAnalyze: string, persistReport = true) => {
     setLoading(true);
     try {
       const response = await fetch('/api/ai/skill-gap', {
@@ -61,6 +63,12 @@ export const SkillGapTab: React.FC = () => {
       const data = await response.json();
       if (data.success && data.data) {
         setAnalysisResult(data.data);
+        if (persistReport) {
+          void saveSkillGapReportFromResult(
+            data.data,
+            user.skills.map((s) => s.name)
+          );
+        }
       }
     } catch (err) {
       console.error('Error running skill gap analysis:', err);
@@ -82,8 +90,7 @@ export const SkillGapTab: React.FC = () => {
       const missing = required.filter((s) => !userSkillSet.has(s.toLowerCase()));
 
       const score = Math.round((matched.length / Math.max(required.length, 1)) * 100);
-
-      setAnalysisResult({
+      const fallbackResult: SkillGapResult = {
         targetRole: roleToAnalyze,
         readinessScore: Math.min(95, Math.max(35, score)),
         summary: `You possess ${matched.length} out of ${required.length} foundational competencies expected by hiring teams for ${roleToAnalyze}. Completing the missing technical modules will significantly boost your interview callback rate.`,
@@ -105,21 +112,29 @@ export const SkillGapTab: React.FC = () => {
           { step: 2, week: 'Week 3-4', focus: missing[1] || 'Applied Project', action: `Integrate ${missing[0] || 'core tools'} into a portfolio web application with documentation.` },
           { step: 3, week: 'Week 5-6', focus: 'Evaluation & Applications', action: `Test code against real test suites and apply to 3 matched internships on the platform.` },
         ],
-      });
+      };
+
+      setAnalysisResult(fallbackResult);
+      if (persistReport) {
+        void saveSkillGapReportFromResult(
+          fallbackResult,
+          user.skills.map((s) => s.name)
+        );
+      }
     } finally {
       setLoading(false);
     }
   };
 
-  // Run on mount or when user changes targetRole
+  // Run on mount; persist automatically only if no saved report exists for user yet
   useEffect(() => {
-    runSkillGapAnalysis(selectedRole);
+    void runSkillGapAnalysis(selectedRole, skillGapReports.length === 0);
   }, [user.id]);
 
   const handleRoleChange = (newRole: string) => {
     setSelectedRole(newRole);
     updateProfile({ targetRole: newRole });
-    runSkillGapAnalysis(newRole);
+    void runSkillGapAnalysis(newRole, true);
   };
 
   const handleAddSkillSubmit = (e: React.FormEvent) => {
@@ -135,9 +150,9 @@ export const SkillGapTab: React.FC = () => {
     setNewSkillName('');
     setIsAddingSkill(false);
 
-    // Re-run analysis with updated skills
+    // Re-run analysis with updated skills and save updated report
     setTimeout(() => {
-      runSkillGapAnalysis(selectedRole);
+      void runSkillGapAnalysis(selectedRole, true);
     }, 100);
   };
 
@@ -177,10 +192,10 @@ export const SkillGapTab: React.FC = () => {
             ))}
           </select>
           <button
-            onClick={() => runSkillGapAnalysis(selectedRole)}
+            onClick={() => void runSkillGapAnalysis(selectedRole, true)}
             disabled={loading}
             className="p-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white transition disabled:opacity-50 cursor-pointer shadow-sm"
-            title="Refresh Analysis"
+            title="Refresh & Save Analysis"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -572,6 +587,45 @@ export const SkillGapTab: React.FC = () => {
           </div>
         </div>
       ) : null}
+
+      {/* Saved Skill Gap Reports History (Firestore) */}
+      {skillGapReports.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-2">
+              <Zap className="w-4 h-4 text-purple-500" />
+              Saved Skill-Gap Report History ({skillGapReports.length})
+            </h3>
+            <span className="text-[11px] text-slate-400">Synced with Firebase</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {skillGapReports.slice(0, 6).map((rep) => (
+              <div
+                key={rep.reportId}
+                className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900 dark:text-white truncate">
+                    {rep.targetJobRole}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 font-bold text-[11px] shrink-0">
+                    {rep.readinessScore}% Ready
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Missing ({rep.missingSkills.length}):{' '}
+                  {rep.missingSkills.slice(0, 4).join(', ') || 'None'}
+                </div>
+                {rep.createdAt && (
+                  <div className="text-[10px] text-slate-400 font-mono">
+                    {new Date(rep.createdAt).toLocaleDateString()}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

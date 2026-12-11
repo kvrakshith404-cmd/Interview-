@@ -92,13 +92,20 @@ export const AuthGate: React.FC = () => {
   const isAppMode = useIsAppMode();
   const {
     needsOnboarding,
+    needsEmailVerification,
+    unverifiedEmail,
     pendingAuthDraft,
     authLoading,
     authenticateWithEmailPassword,
     signInWithGoogle,
+    checkEmailVerificationStatus,
+    resendVerificationEmail,
     completeOnboarding,
     cancelOnboarding,
   } = useApp();
+
+  const [verificationMsg, setVerificationMsg] = useState('');
+  const [verificationErr, setVerificationErr] = useState('');
 
   // Step 1 state (Opening Sign Up / Sign In page)
   const [email, setEmail] = useState('');
@@ -142,9 +149,11 @@ export const AuthGate: React.FC = () => {
   const passwordValid = criteria.minLength;
   const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
-  const handleAuthAction = (mode: 'signup' | 'signin') => {
+  const handleAuthAction = async (mode: 'signup' | 'signin') => {
     setAuthError('');
-    const result = authenticateWithEmailPassword(email, password, mode);
+    setVerificationMsg('');
+    setVerificationErr('');
+    const result = await authenticateWithEmailPassword(email, password, mode);
     if (result.status === 'error' && result.error) {
       setAuthError(result.error);
     }
@@ -157,9 +166,31 @@ export const AuthGate: React.FC = () => {
 
   const handleGoogleClick = async () => {
     setAuthError('');
+    setVerificationMsg('');
+    setVerificationErr('');
     const result = await signInWithGoogle();
     if (result.status === 'error' && result.error) {
       setAuthError(result.error);
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    setVerificationErr('');
+    setVerificationMsg('');
+    const result = await checkEmailVerificationStatus();
+    if (result.error) {
+      setVerificationErr(result.error);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setVerificationErr('');
+    setVerificationMsg('');
+    const res = await resendVerificationEmail();
+    if (res.ok) {
+      setVerificationMsg(res.message);
+    } else {
+      setVerificationErr(res.message);
     }
   };
 
@@ -267,6 +298,95 @@ export const AuthGate: React.FC = () => {
       setSubmittingFinish(false);
     }
   };
+
+  if (needsEmailVerification) {
+    return (
+      <div
+        className={`min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col justify-center py-10 px-4 sm:px-6 lg:px-8 font-sans ${
+          isAppMode ? 'safe-area-top safe-area-bottom overflow-x-hidden select-none' : ''
+        }`}
+      >
+        <div className="max-w-md w-full mx-auto space-y-6">
+          <div className="flex items-center justify-center gap-2.5">
+            <img
+              src="/assets/aistudio/image_f2ed3502.png"
+              alt={isAppMode ? 'Vritti Siddhi logo' : 'वृत्ति Siddhi logo'}
+              className="w-10 h-10 rounded-full object-cover shrink-0 shadow-xs"
+            />
+            <span className="font-bold text-xl tracking-tight text-slate-900 dark:text-white">
+              {isAppMode ? 'Vritti Siddhi' : 'वृत्ति Siddhi'}
+            </span>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm space-y-5 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 flex items-center justify-center mx-auto text-blue-600 dark:text-blue-400">
+              <Mail className="w-6 h-6" />
+            </div>
+
+            <div>
+              <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+                Verify Your Email Address
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
+                We sent a verification link to{' '}
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {unverifiedEmail || 'your inbox'}
+                </span>
+                . Click the link in your email to activate secure cloud database access, then click continue below.
+              </p>
+            </div>
+
+            {verificationErr && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium flex items-start gap-2 text-left">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{verificationErr}</span>
+              </div>
+            )}
+
+            {verificationMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-medium flex items-start gap-2 text-left">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{verificationMsg}</span>
+              </div>
+            )}
+
+            <div className="space-y-2.5 pt-1">
+              <button
+                type="button"
+                onClick={handleCheckVerification}
+                disabled={authLoading}
+                className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition cursor-pointer shadow-xs"
+              >
+                {authLoading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4" />
+                )}
+                <span>I&apos;ve Verified My Email — Continue</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleResendVerification}
+                disabled={authLoading}
+                className="w-full py-2.5 px-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold rounded-xl transition cursor-pointer"
+              >
+                Resend Verification Email
+              </button>
+
+              <button
+                type="button"
+                onClick={cancelOnboarding}
+                className="w-full py-2 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 transition cursor-pointer"
+              >
+                Use a different account or Sign in with Google
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // RENDER ONBOARDING FLOW FOR NEW USERS
   if (needsOnboarding) {

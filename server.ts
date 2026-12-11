@@ -1,15 +1,80 @@
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import vm from 'node:vm';
+import mammoth from 'mammoth';
+import { initializeApp as initializeAdminApp, getApps as getAdminApps, getApp as getAdminApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import {
+  getRealTimeJobs,
+  getCachedOpportunityById,
+  detectOpportunityIntegrationCapability,
+  verifyCachedJobLink,
+} from './server/jobSources';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+let firebaseProjectId = process.env.FIREBASE_PROJECT_ID || '';
+try {
+  const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const parsedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    if (parsedCfg?.projectId) {
+      firebaseProjectId = String(parsedCfg.projectId);
+    }
+  }
+} catch (cfgErr) {
+  console.warn('Could not read firebase-applet-config.json on server:', cfgErr);
+}
+
+const adminApp = getAdminApps().length
+  ? getAdminApp()
+  : initializeAdminApp(firebaseProjectId ? { projectId: firebaseProjectId } : undefined);
+
+async function verifyBearerIdToken(req: express.Request): Promise<{ uid: string; email?: string } | null> {
+  const authHeader = String(req.headers.authorization || '');
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+  try {
+    const decoded = await getAdminAuth(adminApp).verifyIdToken(token);
+    return { uid: decoded.uid, email: decoded.email };
+  } catch {
+    return null;
+  }
+}
+
+const ALLOWED_APPLICATION_STATUSES = new Set([
+  'Saved',
+  'Application Started',
+  'Application Submitted',
+  'Under Review',
+  'Interview',
+  'Rejected',
+  'Accepted',
+]);
+
+function normalizeAppStatus(raw: string | undefined): string {
+  const s = String(raw || '').trim();
+  if (s === 'Applied') return 'Application Submitted';
+  if (s === 'Interview Scheduled') return 'Interview';
+  if (s === 'Offer Received') return 'Accepted';
+  return ALLOWED_APPLICATION_STATUSES.has(s) ? s : 'Saved';
+}
+
+function sanitizeSafeHttpUrl(rawUrl: string | undefined): string {
+  const val = String(rawUrl || '').trim();
+  if (!val) return '';
+  if (/^https?:\/\//i.test(val)) return val.slice(0, 500);
+  return '';
+}
 
 async function startServer() {
   const app = express();
@@ -116,7 +181,210 @@ async function startServer() {
     res.json({
       status: 'ok',
       hasGeminiKey: Boolean(apiKey),
+      hasAdzunaKeys: Boolean(process.env.ADZUNA_APP_ID && process.env.ADZUNA_APP_KEY),
       timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Simple sliding-window rate limiter for external job fetching endpoints
+  const jobApiRateMap = new Map<string, { count: number; resetAt: number }>();
+  function checkJobRateLimit(ip: string): boolean {
+    const now = Date.now();
+    const entry = jobApiRateMap.get(ip);
+    if (!entry || now > entry.resetAt) {
+      jobApiRateMap.set(ip, { count: 1, resetAt: now + 60_000 });
+      return true;
+    }
+    if (entry.count >= 45) return false;
+    entry.count += 1;
+    return true;
+  }
+
+  // Real-Time External Job & Internship Aggregator Endpoint
+  app.get('/api/jobs', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkJobRateLimit(clientIp)) {
+      return res.status(429).json({
+        success: false,
+        error: 'Rate limit exceeded. Please wait a minute before refreshing live job feeds.',
+      });
+    }
+    try {
+      const forceRefresh = req.query.refresh === 'true';
+      const queryHint = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : undefined;
+      const result = await getRealTimeJobs({ forceRefresh, queryHint });
+      return res.json({
+        success: true,
+        ...result,
+      });
+    } catch (err: any) {
+      console.error('Error in /api/jobs:', err);
+      return res.status(502).json({
+        success: false,
+        error: err?.message || 'Failed to fetch live job feeds from external APIs.',
+      });
+    }
+  });
+
+  // Safe Link Availability Check (looks up URL strictly by cached job ID to prevent SSRF)
+  app.post('/api/jobs/:id/verify', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkJobRateLimit(clientIp)) {
+      return res.status(429).json({ error: 'Too many link verification checks. Please wait briefly.' });
+    }
+    try {
+      const jobId = String(req.params.id || '').trim();
+      if (!jobId || jobId.length > 128) {
+        return res.status(400).json({ error: 'Invalid job ID' });
+      }
+      const verification = await verifyCachedJobLink(jobId);
+      return res.json({ success: true, data: verification });
+    } catch (err: any) {
+      console.error('Error in /api/jobs/:id/verify:', err);
+      return res.status(500).json({ error: err?.message || 'Link verification failed' });
+    }
+  });
+
+  // Real-time Opportunities endpoint enriched with integration capability metadata
+  app.get('/api/opportunities', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkJobRateLimit(clientIp)) {
+      return res.status(429).json({
+        success: false,
+        error: 'Rate limit exceeded. Please wait briefly.',
+      });
+    }
+    try {
+      const forceRefresh = req.query.refresh === 'true';
+      const queryHint = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : undefined;
+      const typeFilter = typeof req.query.type === 'string' ? req.query.type.trim().toLowerCase() : '';
+      const modeFilter = typeof req.query.mode === 'string' ? req.query.mode.trim().toLowerCase() : '';
+
+      const result = await getRealTimeJobs({ forceRefresh, queryHint });
+      let jobs = result.jobs.map((job) => ({
+        ...job,
+        integrationCapability: detectOpportunityIntegrationCapability(job),
+      }));
+
+      if (typeFilter && typeFilter !== 'all') {
+        jobs = jobs.filter((j) => j.type.toLowerCase().includes(typeFilter));
+      }
+      if (modeFilter && modeFilter !== 'all') {
+        jobs = jobs.filter((j) => j.mode.toLowerCase() === modeFilter);
+      }
+
+      return res.json({
+        success: true,
+        opportunities: jobs,
+        sources: result.sources,
+        fetchedAt: result.fetchedAt,
+        cached: result.cached,
+      });
+    } catch (err: any) {
+      console.error('Error in /api/opportunities:', err);
+      return res.status(502).json({
+        success: false,
+        error: err?.message || 'Failed to fetch live opportunities.',
+      });
+    }
+  });
+
+  // Single Opportunity lookup with portal integration check
+  app.get('/api/opportunities/:id', async (req, res) => {
+    try {
+      const jobId = String(req.params.id || '').trim();
+      if (!jobId || jobId.length > 128) {
+        return res.status(400).json({ error: 'Invalid opportunity ID' });
+      }
+      const op = await getCachedOpportunityById(jobId);
+      if (!op) {
+        return res.status(404).json({ error: 'Opportunity not found in active job feeds' });
+      }
+      return res.json({
+        success: true,
+        opportunity: {
+          ...op,
+          integrationCapability: detectOpportunityIntegrationCapability(op),
+        },
+      });
+    } catch (err: any) {
+      console.error('Error in /api/opportunities/:id:', err);
+      return res.status(500).json({ error: err?.message || 'Internal error' });
+    }
+  });
+
+  // Authenticated Application Validation & Normalization Endpoint (Firestore persistence runs owner-scoped in client SDK)
+  app.post('/api/applications', async (req, res) => {
+    const authUser = await verifyBearerIdToken(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Authentication required (valid Firebase ID token missing)' });
+    }
+    const body = req.body || {};
+    const opportunityId = String(body.opportunityId || '').trim().slice(0, 128);
+    const opportunityTitle = String(body.opportunityTitle || '').trim().slice(0, 200);
+    const company = String(body.company || '').trim().slice(0, 160);
+    if (!opportunityId || !opportunityTitle || !company) {
+      return res.status(400).json({ error: 'opportunityId, opportunityTitle, and company are required' });
+    }
+
+    const status = normalizeAppStatus(body.status);
+    const nowIso = new Date().toISOString();
+    const today = nowIso.split('T')[0];
+
+    return res.json({
+      success: true,
+      data: {
+        id: String(body.id || `app-${Date.now()}`).slice(0, 128),
+        uid: authUser.uid,
+        opportunityId,
+        opportunityTitle,
+        company,
+        type: String(body.type || 'Full-Time Job').slice(0, 60),
+        location: String(body.location || '').slice(0, 180),
+        stipend: String(body.stipend || '').slice(0, 120),
+        status,
+        appliedDate: String(body.appliedDate || today).slice(0, 32),
+        appliedTimestamp:
+          status === 'Application Submitted'
+            ? String(body.appliedTimestamp || nowIso).slice(0, 64)
+            : String(body.appliedTimestamp || '').slice(0, 64),
+        lastUpdated: today,
+        notes: String(body.notes || '').slice(0, 1500),
+        interviewDate: String(body.interviewDate || '').slice(0, 64),
+        applyUrl: sanitizeSafeHttpUrl(body.applyUrl),
+        sourceName: String(body.sourceName || '').slice(0, 120),
+        integrationType: String(body.integrationType || 'external_redirect_assisted').slice(0, 80),
+      },
+    });
+  });
+
+  app.patch('/api/applications/:id', async (req, res) => {
+    const authUser = await verifyBearerIdToken(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Authentication required (valid Firebase ID token missing)' });
+    }
+    const appId = String(req.params.id || '').trim().slice(0, 128);
+    if (!appId) {
+      return res.status(400).json({ error: 'Application id is required' });
+    }
+    const body = req.body || {};
+    const status = body.status ? normalizeAppStatus(body.status) : undefined;
+    const nowIso = new Date().toISOString();
+    const today = nowIso.split('T')[0];
+
+    return res.json({
+      success: true,
+      data: {
+        id: appId,
+        uid: authUser.uid,
+        ...(status ? { status } : {}),
+        ...(status === 'Application Submitted'
+          ? { appliedTimestamp: String(body.appliedTimestamp || nowIso).slice(0, 64) }
+          : {}),
+        ...(typeof body.notes === 'string' ? { notes: body.notes.slice(0, 1500) } : {}),
+        ...(typeof body.interviewDate === 'string' ? { interviewDate: body.interviewDate.slice(0, 64) } : {}),
+        lastUpdated: today,
+      },
     });
   });
 
@@ -220,52 +488,270 @@ Respond ONLY with valid JSON in this exact structure:
     }
   });
 
-  // AI Personalized Recommendations Endpoint
+  // AI Personalized Recommendations Endpoint (analyzes real fetched jobs only; never invents listings)
   app.post('/api/ai/recommendations', async (req, res) => {
     try {
-      const { userProfile, availableOpportunities } = req.body;
+      const { userProfile, availableOpportunities, resumeText } = req.body;
+      if (!Array.isArray(availableOpportunities) || availableOpportunities.length === 0) {
+        return res.json({ success: true, data: [] });
+      }
 
-      if (ai && Array.isArray(availableOpportunities) && availableOpportunities.length > 0) {
-        const prompt = `You are an AI internship recommendation engine for college students.
-Student Profile:
-Name: ${userProfile?.name || 'Student'}
-Target Career: ${userProfile?.targetRole || 'Software Engineering'}
-Skills: ${(userProfile?.skills || []).join(', ')}
-Interests: ${(userProfile?.interests || []).join(', ')}
-Preferred Location: ${userProfile?.location || 'Any / Remote'}
+      const candidatePool = availableOpportunities.slice(0, 18);
+      const validIds = new Set(candidatePool.map((op: any) => String(op.id)));
+      const userSkills: string[] = Array.isArray(userProfile?.skills)
+        ? userProfile.skills.map((s: any) => (typeof s === 'string' ? s : s?.name)).filter(Boolean)
+        : [];
 
-Here are the available opportunities (IDs and titles):
-${availableOpportunities.slice(0, 10).map((op: any) => `- ID: ${op.id}, Title: ${op.title}, Company: ${op.company}, Location: ${op.location}, Skills: ${op.skillsRequired.join(', ')}`).join('\n')}
+      if (ai) {
+        const prompt = `You are a technical career advisor analyzing REAL, live external job postings for a candidate.
+CRITICAL RULE: Do NOT invent companies, titles, URLs, or IDs. Select ONLY from the provided real opportunity IDs below.
 
-Select the top 3 best matching opportunity IDs and provide match reasoning and match score percentage (60 to 98) for each.
-Respond ONLY with JSON array:
+Candidate Profile:
+- Name: ${userProfile?.name || 'Candidate'}
+- Target Career Role: ${userProfile?.targetRole || 'Software Engineering'}
+- Skills: ${userSkills.join(', ') || 'Not specified'}
+- Preferred Location: ${userProfile?.location || 'India / Remote'}
+- Resume Excerpt: ${String(resumeText || '').slice(0, 900) || 'Not uploaded'}
+
+Real Available Opportunities:
+${candidatePool
+  .map(
+    (op: any) =>
+      `- ID: ${op.id} | Title: ${op.title} | Company: ${op.company} | Type: ${op.type} | Location: ${op.location} (${op.mode}) | Source: ${op.sourceName} | Skills: ${(op.skillsRequired || []).join(', ')} | Summary: ${String(op.description || '').slice(0, 220)}`
+  )
+  .join('\n')}
+
+Select up to 5 best-matching REAL opportunity IDs from the list above. For each, compute a realistic matchScore (45 to 97), concise why-you-match reasoning referencing real skills from the posting, matchedSkills, and missingSkills.
+Respond ONLY with a JSON array:
 [
-  { "id": "op_id", "matchScore": 95, "reason": "Why this specifically fits their skills and target role" }
+  {
+    "id": "exact_id_from_list",
+    "matchScore": 86,
+    "reason": "1-2 sentences explaining why the candidate's profile/resume aligns with this actual posting.",
+    "matchedSkills": ["Skill A"],
+    "missingSkills": ["Skill B"]
+  }
 ]`;
 
-        const parsed = await generateGeminiJson<unknown[]>(
+        const parsed = await generateGeminiJson<any[]>(
           prompt,
           (d) => Array.isArray(d)
         );
         if (parsed) {
-          return res.json({ success: true, data: parsed });
+          const verifiedRecommendations = parsed
+            .filter((item) => item && validIds.has(String(item.id)))
+            .slice(0, 5)
+            .map((item) => ({
+              id: String(item.id),
+              matchScore: Math.min(99, Math.max(30, Number(item.matchScore) || 70)),
+              reason: String(item.reason || 'Matches your target role and technical background.'),
+              matchedSkills: Array.isArray(item.matchedSkills) ? item.matchedSkills.slice(0, 6) : [],
+              missingSkills: Array.isArray(item.missingSkills) ? item.missingSkills.slice(0, 6) : [],
+            }));
+          if (verifiedRecommendations.length > 0) {
+            return res.json({ success: true, data: verifiedRecommendations });
+          }
         }
       }
 
-      // Fallback matching
-      return res.json({ success: true, data: [] });
+      // Deterministic skill-overlap ranking fallback using only real candidatePool items
+      const userSkillSet = new Set(userSkills.map((s) => s.toLowerCase()));
+      const fallbackRecs = candidatePool
+        .map((op: any) => {
+          const reqSkills: string[] = Array.isArray(op.skillsRequired) ? op.skillsRequired : [];
+          const matchedSkills = reqSkills.filter((r) => userSkillSet.has(r.toLowerCase()));
+          const missingSkills = reqSkills.filter((r) => !userSkillSet.has(r.toLowerCase()));
+          const ratio = reqSkills.length > 0 ? matchedSkills.length / reqSkills.length : 0.35;
+          const score = Math.min(95, Math.max(45, Math.round(ratio * 65 + 25)));
+          return {
+            id: String(op.id),
+            matchScore: score,
+            reason:
+              matchedSkills.length > 0
+                ? `Matches ${matchedSkills.length} of your listed skills (${matchedSkills.slice(0, 3).join(', ')}) for ${op.title} at ${op.company}.`
+                : `Relevant ${op.type} opening at ${op.company}; review missing skills to boost readiness.`,
+            matchedSkills,
+            missingSkills,
+          };
+        })
+        .sort((a, b) => b.matchScore - a.matchScore)
+        .slice(0, 5);
+
+      return res.json({ success: true, data: fallbackRecs });
     } catch (err: any) {
       console.error('Error in /api/ai/recommendations:', err);
       return res.status(500).json({ error: err.message || 'Internal error' });
     }
   });
 
-  // AI Resume Reviewer Endpoint (Future extension from Section 1.2)
+  // AI Resume-to-Job Compatibility & Skill-Gap Analysis for a specific real job posting
+  const handleJobMatchAnalysis = async (req: express.Request, res: express.Response) => {
+    try {
+      const { userProfile, opportunity, resumeText } = req.body;
+      if (!opportunity || !opportunity.title || !opportunity.company) {
+        return res.status(400).json({ error: 'Valid opportunity object is required' });
+      }
+
+      const userSkills: string[] = Array.isArray(userProfile?.skills)
+        ? userProfile.skills.map((s: any) => (typeof s === 'string' ? s : s?.name)).filter(Boolean)
+        : [];
+      const reqSkills: string[] = Array.isArray(opportunity.skillsRequired)
+        ? opportunity.skillsRequired
+        : [];
+      const resumeSnippet = String(resumeText || '').trim().slice(0, 2200);
+
+      if (ai) {
+        const prompt = `You are a senior technical recruiter performing an honest Resume-to-Job Compatibility & Skill-Gap Analysis on a REAL job posting.
+Do NOT invent facts about the job or the candidate. Base your analysis strictly on the provided posting and candidate data.
+
+Candidate:
+- Name: ${userProfile?.name || 'Candidate'}
+- Target Role: ${userProfile?.targetRole || 'Not specified'}
+- Skills Listed: ${userSkills.join(', ') || 'None listed'}
+- Education/Bio: ${userProfile?.educationLevel || ''} ${userProfile?.branch || ''} | ${userProfile?.bio || ''}
+- Resume Text:
+"""
+${resumeSnippet || 'No resume uploaded yet — evaluate based on listed profile skills.'}
+"""
+
+Real Job Posting:
+- Title: ${opportunity.title}
+- Company: ${opportunity.company}
+- Source: ${opportunity.sourceName || 'External Job API'}
+- Location / Mode: ${opportunity.location} (${opportunity.mode})
+- Experience Level: ${opportunity.experienceLevel || 'Not specified'}
+- Required Skills Detected: ${reqSkills.join(', ') || 'See description'}
+- Description:
+"""
+${String(opportunity.description || '').slice(0, 2200)}
+"""
+
+Respond ONLY with valid JSON:
+{
+  "compatibilityScore": 78,
+  "summary": "2-sentence honest summary of resume/profile fit for this role.",
+  "whyMatch": "Concrete explanation of which skills or projects align with ${opportunity.company}'s posting.",
+  "matchedSkills": ["Skill 1", "Skill 2"],
+  "missingSkills": ["Missing Skill 1", "Missing Skill 2"],
+  "resumeTailoringTips": [
+    "Specific bullet or project emphasis to tailor resume for this exact posting",
+    "Concrete action to close the top skill gap before applying"
+  ]
+}`;
+
+        const parsed = await generateGeminiJson<Record<string, any>>(
+          prompt,
+          (d) => typeof d?.compatibilityScore === 'number' && typeof d?.whyMatch === 'string'
+        );
+        if (parsed) {
+          return res.json({
+            success: true,
+            data: {
+              jobId: String(opportunity.id || ''),
+              jobTitle: String(opportunity.title),
+              company: String(opportunity.company),
+              sourceName: String(opportunity.sourceName || ''),
+              applyUrl: String(opportunity.applyUrl || ''),
+              compatibilityScore: Math.min(99, Math.max(20, Number(parsed.compatibilityScore))),
+              summary: String(parsed.summary || ''),
+              whyMatch: String(parsed.whyMatch || ''),
+              matchedSkills: Array.isArray(parsed.matchedSkills) ? parsed.matchedSkills : [],
+              missingSkills: Array.isArray(parsed.missingSkills) ? parsed.missingSkills : [],
+              resumeTailoringTips: Array.isArray(parsed.resumeTailoringTips)
+                ? parsed.resumeTailoringTips
+                : [],
+              analyzedAt: new Date().toISOString(),
+            },
+          });
+        }
+      }
+
+      const lowerResume = resumeSnippet.toLowerCase();
+      const lowerSkills = new Set(userSkills.map((s) => s.toLowerCase()));
+      const matchedSkills = reqSkills.filter(
+        (reqSkill) =>
+          lowerSkills.has(reqSkill.toLowerCase()) ||
+          lowerResume.includes(reqSkill.toLowerCase())
+      );
+      const missingSkills = reqSkills.filter((reqSkill) => !matchedSkills.includes(reqSkill));
+      const score =
+        reqSkills.length > 0
+          ? Math.min(95, Math.max(35, Math.round((matchedSkills.length / reqSkills.length) * 70 + 25)))
+          : 60;
+
+      return res.json({
+        success: true,
+        data: {
+          jobId: String(opportunity.id || ''),
+          jobTitle: String(opportunity.title),
+          company: String(opportunity.company),
+          sourceName: String(opportunity.sourceName || ''),
+          applyUrl: String(opportunity.applyUrl || ''),
+          compatibilityScore: score,
+          summary: `Matched ${matchedSkills.length} of ${reqSkills.length || 'core'} extracted requirements for ${opportunity.title} at ${opportunity.company}.`,
+          whyMatch:
+            matchedSkills.length > 0
+              ? `Your background covers ${matchedSkills.join(', ')}, which directly overlaps with this ${opportunity.mode} posting.`
+              : `This ${opportunity.type} requires competencies outside your currently listed skills; review the gap list below.`,
+          matchedSkills,
+          missingSkills,
+          resumeTailoringTips: [
+            missingSkills.length > 0
+              ? `Build or highlight hands-on work with ${missingSkills.slice(0, 3).join(', ')} to close the skill gap.`
+              : `Emphasize measurable outcomes using ${matchedSkills.slice(0, 3).join(', ')} in your resume summary.`,
+            `Reference ${opportunity.company}'s specific domain (${opportunity.industry}) in your application note.`,
+          ],
+          analyzedAt: new Date().toISOString(),
+        },
+      });
+    } catch (err: any) {
+      console.error('Error in /api/ai/job-match-analysis:', err);
+      return res.status(500).json({ error: err.message || 'Internal error' });
+    }
+  };
+
+  app.post('/api/ai/job-match-analysis', handleJobMatchAnalysis);
+  app.post('/api/ai/job-match', handleJobMatchAnalysis);
+
+  // AI Resume Reviewer & PDF/DOCX Parser Endpoint
   app.post('/api/ai/resume-analysis', async (req, res) => {
     try {
-      const { resumeText, targetRole } = req.body;
-      if (!resumeText) {
-        return res.status(400).json({ error: 'Resume text is required' });
+      const { resumeText = '', fileBase64 = '', fileName = '', mimeType = '', targetRole } = req.body || {};
+
+      let resolvedText = String(resumeText || '').trim();
+      let pdfBase64ForGemini = '';
+
+      if (!resolvedText && fileBase64 && typeof fileBase64 === 'string') {
+        const cleanBase64 = fileBase64.includes(',') ? fileBase64.split(',')[1] : fileBase64;
+        const lowerName = String(fileName || '').toLowerCase();
+        const lowerMime = String(mimeType || '').toLowerCase();
+        const buffer = Buffer.from(cleanBase64, 'base64');
+
+        if (lowerName.endsWith('.docx') || lowerMime.includes('wordprocessingml')) {
+          try {
+            const extracted = await mammoth.extractRawText({ buffer });
+            resolvedText = String(extracted.value || '').trim();
+          } catch (docxErr) {
+            console.warn('DOCX text extraction failed:', docxErr);
+          }
+        } else if (lowerName.endsWith('.txt') || lowerMime.startsWith('text/')) {
+          resolvedText = buffer.toString('utf-8').trim();
+        } else if (lowerName.endsWith('.pdf') || lowerMime.includes('pdf')) {
+          pdfBase64ForGemini = cleanBase64;
+          // Deterministic printable ASCII fallback in case AI is offline
+          const latinText = buffer.toString('latin1');
+          const textMatches = Array.from(latinText.matchAll(/\(([^()]{3,120})\)/g)).map((m) =>
+            m[1].replace(/[^\x20-\x7E]/g, ' ').trim()
+          );
+          const readableFallback = textMatches.filter((t) => /[a-zA-Z]{2,}/.test(t)).join(' ').slice(0, 6000);
+          if (readableFallback.length > 40) {
+            resolvedText = readableFallback;
+          }
+        }
+      }
+
+      if (!resolvedText && !pdfBase64ForGemini) {
+        return res.status(400).json({ error: 'Resume text or PDF/DOCX file is required' });
       }
 
       const knownTechSkills = [
@@ -275,21 +761,25 @@ Respond ONLY with JSON array:
         'Pandas', 'NumPy', 'Figma', 'Flutter', 'React Native', 'Linux', 'HTML', 'CSS', 'Firebase',
       ];
       const detectedSkills = knownTechSkills.filter((skill) =>
-        new RegExp(`\\b${skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(resumeText)
+        new RegExp(`\\b${skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(resolvedText)
       );
 
       if (ai) {
-        const prompt = `You are a technical recruiter and resume ATS specialist evaluating an engineering student's resume for the role: "${targetRole || 'Software Engineer Intern'}".
-Student Resume Text:
-"""
-${resumeText.slice(0, 3000)}
-"""
+        const promptText = `You are a technical recruiter and resume ATS specialist evaluating a candidate's resume for the target role: "${targetRole || 'Software Engineer'}".
+${resolvedText ? `Resume Text:\n"""\n${resolvedText.slice(0, 5000)}\n"""` : 'Parse the attached PDF resume carefully.'}
 
-Provide a detailed review and extract all technical/domain skills found in the resume. Respond ONLY with valid JSON in this structure:
+STRICT RULES:
+- Never fabricate candidate skills, companies, degrees, or work experience that do not appear in the resume.
+- Extract real skills into "extractedSkills" and real work experience / project entries found in the resume into "extractedExperience" (each item formatted concisely as "Role / Project @ Organization (Duration or Stack)").
+- Also include "extractedText": a clean plain-text transcript of the resume content (max 3500 chars).
+
+Respond ONLY with valid JSON:
 {
   "atsScore": 78,
   "verdict": "Strong Candidate / Needs Enhancement",
+  "extractedText": "Cleaned text extracted from the resume",
   "extractedSkills": ["Skill 1", "Skill 2", "Skill 3"],
+  "extractedExperience": ["Role or Project from resume with organization/stack"],
   "keyStrengths": ["Strength 1", "Strength 2", "Strength 3"],
   "criticalMissingKeywords": ["Keyword 1", "Keyword 2", "Keyword 3"],
   "actionableTips": [
@@ -297,28 +787,95 @@ Provide a detailed review and extract all technical/domain skills found in the r
     "Highlight specific tech stack versions and deployment details",
     "Add link to live demo or GitHub repository"
   ],
-  "improvedSummaryDraft": "A high-impact 3-line professional summary tailored for ${targetRole} internships."
+  "improvedSummaryDraft": "A high-impact 3-line professional summary tailored for ${targetRole || 'Software Engineer'}."
 }`;
 
-        const parsed = await generateGeminiJson<Record<string, unknown>>(
-          prompt,
-          (d) => typeof d.atsScore === 'number'
-        );
-        if (parsed) {
-          if (!Array.isArray(parsed.extractedSkills) || parsed.extractedSkills.length === 0) {
-            parsed.extractedSkills = detectedSkills.length > 0 ? detectedSkills : ['Problem Solving', 'Git'];
+        if (pdfBase64ForGemini) {
+          const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
+            { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+            { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+          ];
+          for (const attempt of attempts) {
+            try {
+              const response = await withTimeout(
+                ai.models.generateContent({
+                  model: attempt.model,
+                  contents: [
+                    {
+                      role: 'user',
+                      parts: [
+                        {
+                          inlineData: {
+                            mimeType: 'application/pdf',
+                            data: pdfBase64ForGemini,
+                          },
+                        },
+                        { text: promptText },
+                      ],
+                    },
+                  ],
+                  config: {
+                    responseMimeType: 'application/json',
+                    thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
+                  },
+                }),
+                16000
+              );
+              const parsed = safeParseJson<Record<string, any> | null>(response.text || '', null);
+              if (parsed && typeof parsed.atsScore === 'number') {
+                return res.json({
+                  success: true,
+                  data: {
+                    ...parsed,
+                    extractedText: String(parsed.extractedText || resolvedText || '').slice(0, 10000),
+                    extractedSkills: Array.isArray(parsed.extractedSkills) ? parsed.extractedSkills : detectedSkills,
+                    extractedExperience: Array.isArray(parsed.extractedExperience) ? parsed.extractedExperience : [],
+                  },
+                });
+              }
+            } catch (pdfErr: any) {
+              console.warn(`PDF Gemini parse failed (${attempt.model}):`, pdfErr?.message || pdfErr);
+            }
           }
-          return res.json({ success: true, data: parsed });
+        } else {
+          const parsed = await generateGeminiJson<Record<string, any>>(
+            promptText,
+            (d) => typeof d.atsScore === 'number'
+          );
+          if (parsed) {
+            if (!Array.isArray(parsed.extractedSkills) || parsed.extractedSkills.length === 0) {
+              parsed.extractedSkills = detectedSkills.length > 0 ? detectedSkills : ['Problem Solving', 'Git'];
+            }
+            return res.json({
+              success: true,
+              data: {
+                ...parsed,
+                extractedText: String(parsed.extractedText || resolvedText).slice(0, 10000),
+                extractedExperience: Array.isArray(parsed.extractedExperience) ? parsed.extractedExperience : [],
+              },
+            });
+          }
         }
       }
+
+      const fallbackExperience = resolvedText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => /\b(intern|developer|engineer|project|built|analyst|research)\b/i.test(line))
+        .slice(0, 6);
 
       // Fallback resume analysis
       return res.json({
         success: true,
         data: {
-          atsScore: Math.min(92, Math.max(68, 70 + detectedSkills.length * 3)),
-          verdict: detectedSkills.length >= 4 ? 'Competitive Technical Profile for Engineering Roles' : 'Solid Foundation — Add More Role Keywords',
-          extractedSkills: detectedSkills.length > 0 ? detectedSkills : ['Problem Solving', 'Web Development', 'Git'],
+          atsScore: Math.min(92, Math.max(62, 68 + detectedSkills.length * 3)),
+          verdict:
+            detectedSkills.length >= 4
+              ? 'Competitive Technical Profile for Engineering Roles'
+              : 'Solid Foundation — Add More Role Keywords',
+          extractedText: resolvedText.slice(0, 10000),
+          extractedSkills: detectedSkills.length > 0 ? detectedSkills : ['Problem Solving', 'Git'],
+          extractedExperience: fallbackExperience,
           keyStrengths: [
             'Clear listing of technical skills and programming languages',
             'Academic background and relevant coursework highlighted',
@@ -330,9 +887,9 @@ Provide a detailed review and extract all technical/domain skills found in the r
           actionableTips: [
             'Use action verbs (Architected, Spearheaded, Implemented) instead of passive phrasing.',
             'Include measurable outcomes: e.g. "reduced latency by 25%" or "serves 500+ requests".',
-            'Ensure your GitHub profiles and live links are clickable and actively maintained.',
+            'Ensure your GitHub profile and live project links are clickable and actively maintained.',
           ],
-          improvedSummaryDraft: `Motivated candidate with hands-on proficiency in ${detectedSkills.slice(0, 4).join(', ') || 'modern software development'}, eager to contribute reliable code and scalable solutions as a ${targetRole || 'Software Engineering'} intern.`,
+          improvedSummaryDraft: `Motivated candidate with hands-on proficiency in ${detectedSkills.slice(0, 4).join(', ') || 'modern software development'}, eager to contribute reliable code and scalable solutions as a ${targetRole || 'Software Engineering'} candidate.`,
         },
       });
     } catch (err: any) {
@@ -341,21 +898,26 @@ Provide a detailed review and extract all technical/domain skills found in the r
     }
   });
 
-  // AI Interview Prep Endpoint (Future extension from Section 1.2)
+  // AI Interview Prep Endpoint
   app.post('/api/ai/interview-prep', async (req, res) => {
     try {
-      const { roleTitle, company, keySkills } = req.body;
+      const { roleTitle, company, keySkills, difficulty = 'Intermediate' } = req.body;
+      const safeDifficulty = ['Beginner', 'Intermediate', 'Hard'].includes(String(difficulty))
+        ? String(difficulty)
+        : 'Intermediate';
 
       if (ai) {
         const prompt = `You are a Senior Technical Interviewer.
-Prepare realistic interview preparation questions for an internship role:
+Prepare realistic ${safeDifficulty}-level interview preparation questions for this role:
 Role: ${roleTitle}
 Company: ${company || 'Tech Company'}
+Difficulty: ${safeDifficulty}
 Key Skills: ${Array.isArray(keySkills) ? keySkills.join(', ') : 'Software Engineering'}
 
-Provide 4 high-yield questions (2 technical, 1 system/scenario, 1 behavioral) with hints and ideal answer structures.
+Provide 4 high-yield questions (2 technical, 1 system/scenario, 1 behavioral) calibrated to ${safeDifficulty} depth with hints and ideal answer structures.
 Respond ONLY with JSON:
 {
+  "difficulty": "${safeDifficulty}",
   "questions": [
     {
       "type": "Technical",
@@ -372,7 +934,7 @@ Respond ONLY with JSON:
           (d) => Array.isArray(d.questions)
         );
         if (parsed) {
-          return res.json({ success: true, data: parsed });
+          return res.json({ success: true, data: { difficulty: safeDifficulty, ...parsed } });
         }
       }
 
@@ -380,30 +942,36 @@ Respond ONLY with JSON:
       return res.json({
         success: true,
         data: {
+          difficulty: safeDifficulty,
           questions: [
             {
               type: 'Technical',
-              question: `Explain how state management works in modern web applications, and how you would prevent unnecessary re-renders.`,
-              hint: 'Tests deep understanding of component lifecycle and memoization strategies.',
-              keyPointsToMention: ['Component re-rendering triggers', 'State vs Props', 'useMemo/useCallback or global stores'],
+              question:
+                safeDifficulty === 'Hard'
+                  ? `How would you architect scalable state management and optimize rendering bottlenecks in a data-heavy application for ${company || 'a high-traffic platform'}?`
+                  : safeDifficulty === 'Beginner'
+                    ? `What is the difference between component state and props in frontend web applications?`
+                    : `Explain how state management works in modern web applications, and how you would prevent unnecessary re-renders.`,
+              hint: 'Tests understanding of component lifecycle, state ownership, and rendering performance.',
+              keyPointsToMention: ['Component re-rendering triggers', 'State vs Props', 'Memoization & derived state'],
             },
             {
               type: 'Technical',
-              question: `What are RESTful API best practices, and how do you handle asynchronous error responses properly?`,
+              question: `What are RESTful API best practices, and how do you handle asynchronous error responses and retries properly?`,
               hint: 'Evaluates practical client-server communication skills.',
               keyPointsToMention: ['HTTP status codes (200, 201, 400, 404, 500)', 'Idempotency', 'Structured error payloads'],
             },
             {
               type: 'Scenario',
-              question: `Describe a bug or challenge you faced during a college project and how you systematically diagnosed and resolved it.`,
+              question: `Describe a bug or challenge you faced during a project and how you systematically diagnosed and resolved it.`,
               hint: 'Interviewer wants to see debugging mindset and perseverance under pressure.',
               keyPointsToMention: ['Root-cause analysis', 'Log inspection / Breakpoints', 'Testing the fix and verifying'],
             },
             {
               type: 'Behavioral',
-              question: `Why are you interested in this specific internship at ${company || 'our company'}, and what do you hope to learn in your first 90 days?`,
-              hint: 'Assesses passion, cultural alignment, and proactive growth mindset.',
-              keyPointsToMention: ['Knowledge of the company domain', 'Alignment with your career roadmap', 'Eagerness to be mentored'],
+              question: `Why are you interested in this specific ${roleTitle || 'role'} at ${company || 'our company'}, and what do you hope to deliver in your first 90 days?`,
+              hint: 'Assesses motivation, domain alignment, and proactive growth mindset.',
+              keyPointsToMention: ['Knowledge of the company domain', 'Alignment with your career roadmap', 'Ownership & collaboration'],
             },
           ],
           tipsForSuccess: [
@@ -419,57 +987,72 @@ Respond ONLY with JSON:
     }
   });
 
-  // AI Video Mock Interview / Convocation Evaluation Endpoint
+  // AI Video Mock Interview Evaluation Endpoint
   app.post('/api/ai/video-interview-evaluate', async (req, res) => {
     try {
-      const { question, studentAnswer, targetRole, questionType } = req.body;
+      const { question, studentAnswer, targetRole, questionType, difficulty = 'Intermediate' } = req.body;
+      const safeDifficulty = ['Beginner', 'Intermediate', 'Hard'].includes(String(difficulty))
+        ? String(difficulty)
+        : 'Intermediate';
 
       if (!question || !studentAnswer) {
         return res.status(400).json({ error: 'Question and studentAnswer are required' });
       }
 
       if (ai) {
-        const prompt = `You are a Senior Technical Hiring Manager and Mock Interview Evaluator.
-Role Target: ${targetRole || 'Software Engineering Intern'}
+        const prompt = `You are a Senior Technical Hiring Manager and Mock Interview Evaluator (${safeDifficulty} level).
+Role Target: ${targetRole || 'Software Engineer'}
+Difficulty: ${safeDifficulty}
 Question Type: ${questionType || 'Technical / Viva'}
 Question Asked: "${question}"
 Candidate Spoken Answer Transcript:
 "${studentAnswer}"
 
-Evaluate the candidate's spoken response. Respond ONLY with valid JSON in this exact structure:
+Evaluate the candidate's spoken response strictly on relevance, technical accuracy, completeness, and clarity. Respond ONLY with valid JSON:
 {
   "score": 85,
   "confidenceRating": "High",
+  "relevance": 86,
   "technicalAccuracy": 88,
+  "completeness": 80,
   "communicationClarity": 82,
   "positiveFeedback": "A specific compliment on what the candidate explained well.",
   "areasForImprovement": "A constructive critique on what was missing or could be explained sharper.",
   "recommendedAnswerAddition": "A concise 1-2 sentence phrasing they could add to make it an exemplary answer."
 }`;
 
-        const parsed = await generateGeminiJson<Record<string, unknown>>(
+        const parsed = await generateGeminiJson<Record<string, any>>(
           prompt,
           (d) => typeof d.score === 'number'
         );
         if (parsed) {
-          return res.json({ success: true, data: parsed });
+          return res.json({
+            success: true,
+            data: {
+              ...parsed,
+              relevance: Number(parsed.relevance ?? parsed.score ?? 75),
+              completeness: Number(parsed.completeness ?? parsed.score ?? 72),
+            },
+          });
         }
       }
 
       // Fallback evaluation
       const wordCount = (studentAnswer || '').trim().split(/\s+/).length;
-      const baseScore = Math.min(94, Math.max(68, 65 + Math.min(25, Math.round(wordCount / 4))));
+      const baseScore = Math.min(94, Math.max(58, 62 + Math.min(26, Math.round(wordCount / 3.5))));
 
       return res.json({
         success: true,
         data: {
           score: baseScore,
           confidenceRating: wordCount > 30 ? 'Strong' : 'Moderate',
+          relevance: Math.min(95, baseScore + 1),
           technicalAccuracy: Math.min(95, baseScore + 2),
+          completeness: Math.max(50, baseScore - 3),
           communicationClarity: Math.min(95, baseScore - 1),
           positiveFeedback: 'Clear articulation of the fundamental mechanism and logical structure.',
           areasForImprovement: 'Incorporate specific real-world examples, metrics, or edge cases to demonstrate practical engineering depth.',
-          recommendedAnswerAddition: 'Consider articulating trade-offs and alternative architectural approaches for maximum recruiter impact.',
+          recommendedAnswerAddition: 'Consider articulating trade-offs and measurable outcomes from your projects for maximum recruiter impact.',
         },
       });
     } catch (err: any) {
@@ -1052,7 +1635,7 @@ Respond ONLY with valid JSON:
     }
   });
 
-  // AI Application Auto-Fill: Analyze user account & craft tailored cover note + screening answers
+  // AI Application Auto-Fill: Check external portal capability, map candidate profile, & craft tailored cover note
   app.post('/api/ai/autofill-application', async (req, res) => {
     try {
       const { userProfile, opportunity, resumeText } = req.body;
@@ -1060,11 +1643,52 @@ Respond ONLY with valid JSON:
         return res.status(400).json({ error: 'opportunity is required' });
       }
 
+      const integrationCapability = detectOpportunityIntegrationCapability(opportunity);
+
       const name = userProfile?.name || 'Candidate';
+      const email = userProfile?.email || '';
+      const phone = userProfile?.phone || '';
+      const location = userProfile?.location || 'India';
       const profession = userProfile?.profession || userProfile?.targetRole || 'Aspiring Engineer';
+      const educationSummary = [
+        userProfile?.educationLevel,
+        userProfile?.branch,
+        userProfile?.college,
+        userProfile?.graduationYear ? `Class of ${userProfile.graduationYear}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
       const skills: string[] = Array.isArray(userProfile?.skills)
         ? userProfile.skills.map((s: any) => (typeof s === 'string' ? s : s.name)).filter(Boolean)
         : [];
+      const experienceList = Array.isArray(userProfile?.workExperience) ? userProfile.workExperience : [];
+      const projectsList = Array.isArray(userProfile?.projects) ? userProfile.projects : [];
+
+      const experienceSummary = experienceList
+        .slice(0, 4)
+        .map((e: any) => `${e.role || 'Role'} @ ${e.company || 'Company'} (${e.duration || ''})`)
+        .join('; ');
+      const projectsSummary = projectsList
+        .slice(0, 4)
+        .map((p: any) => `${p.title || 'Project'} [${p.techStack || ''}]`)
+        .join('; ');
+
+      const mappedProfile = {
+        fullName: name,
+        email,
+        phone,
+        location,
+        education: educationSummary || 'Not specified',
+        skills,
+        experienceSummary: experienceSummary || 'Fresher / Entry-level candidate',
+        projectsSummary: projectsSummary || 'Listed in attached resume',
+        linkedinUrl: userProfile?.linkedinUrl || '',
+        githubUrl: userProfile?.githubUrl || '',
+        resumeFileName: userProfile?.activeResumeName || '',
+        resumeUrl: userProfile?.activeResumeUrl || '',
+      };
+
       const required: string[] = Array.isArray(opportunity.skillsRequired)
         ? opportunity.skillsRequired
         : [];
@@ -1073,13 +1697,15 @@ Respond ONLY with valid JSON:
       );
 
       if (ai) {
-        const prompt = `You are a career application assistant. Analyze this candidate's account and draft concise, authentic application responses for the target job.
+        const prompt = `You are a career application assistant. Analyze this candidate's real profile and draft concise, authentic application responses for the target job. Never fabricate experience or degrees.
 Candidate Name: ${name}
 Profession: ${profession}
-Education: ${userProfile?.educationLevel || ''} in ${userProfile?.branch || ''} (${userProfile?.college || ''})
+Education: ${educationSummary}
+Work Experience: ${experienceSummary || 'None specified'}
+Projects: ${projectsSummary || 'See resume'}
 Skills: ${skills.join(', ') || 'General engineering'}
 Bio: ${userProfile?.bio || ''}
-Resume Snippet: ${String(resumeText || '').slice(0, 800)}
+Resume Snippet: ${String(resumeText || '').slice(0, 900)}
 
 Target Role: ${opportunity.title}
 Company: ${opportunity.company}
@@ -1097,7 +1723,14 @@ Respond ONLY with valid JSON:
           (d) => typeof d?.coverLetter === 'string'
         );
         if (parsed) {
-          return res.json({ success: true, data: parsed });
+          return res.json({
+            success: true,
+            data: {
+              ...parsed,
+              mappedProfile,
+              integrationCapability,
+            },
+          });
         }
       }
 
@@ -1107,9 +1740,11 @@ Respond ONLY with valid JSON:
       return res.json({
         success: true,
         data: {
-          coverLetter: `Dear ${opportunity.company} Hiring Team,\n\nI am ${name}, currently a ${profession}${userProfile?.college ? ` from ${userProfile.college}` : ''}, writing to apply for the ${opportunity.title} role. With practical experience in ${highlightedSkills}, I am well-prepared to contribute immediately to your ${opportunity.industry || 'engineering'} initiatives and deliver clean, reliable work.`,
+          coverLetter: `Dear ${opportunity.company} Hiring Team,\n\nI am ${name}, currently a ${profession}${userProfile?.college ? ` from ${userProfile.college}` : ''}, writing to apply for the ${opportunity.title} role. With practical experience in ${highlightedSkills}, I am well-prepared to contribute cleanly to your ${opportunity.industry || 'engineering'} initiatives and deliver reliable work.`,
           whyFitAnswer: `My verified skills in ${highlightedSkills} align directly with your requirements for ${opportunity.title}, and I am eager to apply them in a ${opportunity.mode} setting at ${opportunity.company}.`,
           availability: `Immediate / ${opportunity.mode} Ready`,
+          mappedProfile,
+          integrationCapability,
         },
       });
     } catch (err: any) {
@@ -1273,15 +1908,19 @@ Respond ONLY with valid JSON:
     }
   });
 
-  // Mock Interview Questions tailored directly to Resume text + extracted ATS skills + Profile skills
+  // Mock Interview Questions tailored directly to Resume text + extracted ATS skills + Profile skills + Difficulty
   app.post('/api/ai/mock-interview-questions', async (req, res) => {
     try {
       const {
         targetRole = 'Software Engineer',
+        difficulty = 'Intermediate',
         resumeSkills = [],
         profileSkills = [],
         resumeText = '',
       } = req.body;
+      const safeDifficulty = ['Beginner', 'Intermediate', 'Hard'].includes(String(difficulty))
+        ? String(difficulty)
+        : 'Intermediate';
 
       const combinedSkills = Array.from(
         new Set([
@@ -1304,16 +1943,17 @@ Respond ONLY with valid JSON:
       };
 
       if (ai) {
-        const prompt = `You are Meera Kapoor, a warm, experienced Indian HR & Talent Partner preparing a 5-question interview plan for a ${targetRole} candidate.
+        const prompt = `You are Meera Kapoor, a warm, experienced Indian HR & Talent Partner preparing a 5-question ${safeDifficulty}-level interview plan for a ${targetRole} candidate.
+Difficulty Level: ${safeDifficulty} (Beginner = core concepts & guided projects; Intermediate = practical architecture, debugging & ownership; Hard = scale, trade-offs, system edge-cases & leadership).
 Candidate's Verified Skills: ${combinedSkills.join(', ') || 'General Software Engineering'}
 Candidate's Full Resume Text:
 """
 ${resumeExcerpt || 'Not provided — rely on skills above.'}
 """
 
-Carefully analyze the candidate's resume (projects, tools, education, and skills). Question 1 is already a Self-Introduction. Generate 4 follow-up interview questions (Questions 2 to 5) using clear, friendly Indian corporate English that sounds natural and easy to understand when spoken aloud:
+Carefully analyze the candidate's resume (projects, tools, education, and skills). Question 1 is already a Self-Introduction. Generate 4 follow-up interview questions (Questions 2 to 5) calibrated to ${safeDifficulty} difficulty using clear, friendly Indian corporate English:
 - Topic 1 (Resume Deep-Dive): Ask directly about a specific project or skill written in their resume.
-- Topic 2 (Technical Viva): Check practical understanding and problem-solving on one of their core resume skills.
+- Topic 2 (Technical Viva): Check ${safeDifficulty}-depth understanding and problem-solving on one of their core resume skills.
 - Topic 3 (Behavioral HR): Ask why they want to join this ${targetRole} role and how they handle teamwork or communication.
 - Topic 4 (HR Closing & Fit): Ask about salary or monthly stipend expectations and notice period / availability.
 
@@ -1347,7 +1987,7 @@ Respond ONLY with valid JSON:
           }));
           return res.json({
             success: true,
-            data: { questions: [defaultIntroQuestion, ...followUps] },
+            data: { difficulty: safeDifficulty, questions: [defaultIntroQuestion, ...followUps] },
           });
         }
       }
@@ -1362,6 +2002,7 @@ Respond ONLY with valid JSON:
       return res.json({
         success: true,
         data: {
+          difficulty: safeDifficulty,
           questions: [
             defaultIntroQuestion,
             {
@@ -1375,7 +2016,10 @@ Respond ONLY with valid JSON:
             {
               id: 'mq-3',
               type: 'Technical Viva',
-              question: `You also mentioned ${secondarySkill} in your resume. When building a real feature with ${secondarySkill}, how do you handle errors and make sure performance stays smooth?`,
+              question:
+                safeDifficulty === 'Hard'
+                  ? `You listed ${secondarySkill} in your resume. Under high load or failure conditions, what design trade-offs and error-recovery strategies would you apply in ${secondarySkill}?`
+                  : `You also mentioned ${secondarySkill} in your resume. When building a real feature with ${secondarySkill}, how do you handle errors and make sure performance stays smooth?`,
               contextHint: `Explain practical habits you use in ${secondarySkill} with a short example.`,
               expectedKeywords: [secondarySkill, 'performance', 'error handling', 'testing'],
               durationSeconds: 120,
@@ -1411,6 +2055,7 @@ Respond ONLY with valid JSON:
       const {
         candidateName = 'Candidate',
         targetRole = 'Software Engineer',
+        difficulty = 'Intermediate',
         skills = [],
         resumeText = '',
         questionType = 'Self Introduction',
@@ -1423,6 +2068,9 @@ Respond ONLY with valid JSON:
         conversationHistory = [],
         priorScores = [],
       } = req.body;
+      const safeDifficulty = ['Beginner', 'Intermediate', 'Hard'].includes(String(difficulty))
+        ? String(difficulty)
+        : 'Intermediate';
 
       if (!candidateAnswer || !String(candidateAnswer).trim()) {
         return res.status(400).json({ error: 'candidateAnswer is required' });
@@ -1493,6 +2141,8 @@ EVALUATION & ADAPTIVE FLOW RULES (STRICT):
      * If askedNum === 5 (for strong candidates): ask one closing growth/onboarding question.
    - "complete": Choose this when askedNum >= 4 and ready to wrap up warmly (or askedNum >= hardMax).
 
+Interview Difficulty Mode: ${safeDifficulty}
+
 Respond ONLY with valid JSON:
 {
   "hrReaction": "1-2 short, natural Indian English sentences directly reacting to what ${firstName} actually said.",
@@ -1501,7 +2151,9 @@ Respond ONLY with valid JSON:
   "shouldAdvance": true,
   "score": 82,
   "confidenceRating": "Strong",
+  "relevance": 84,
   "technicalAccuracy": 83,
+  "completeness": 80,
   "communicationClarity": 85,
   "positiveFeedback": "Specific strength in their answer.",
   "areasForImprovement": "Specific, actionable improvement needed (concrete gap).",
@@ -1542,6 +2194,8 @@ Respond ONLY with valid JSON:
             success: true,
             data: {
               ...parsed,
+              relevance: Number(parsed.relevance ?? parsed.score ?? 75),
+              completeness: Number(parsed.completeness ?? parsed.score ?? 72),
               interviewAction: action,
               shouldAdvance,
               interviewComplete,
@@ -1591,7 +2245,9 @@ Respond ONLY with valid JSON:
             earlyConcluded: true,
             score: computedScore,
             confidenceRating: 'Needs Practice',
+            relevance: Math.max(25, computedScore),
             technicalAccuracy: Math.max(25, computedScore - 4),
+            completeness: Math.max(20, computedScore - 8),
             communicationClarity: Math.min(80, computedScore + 4),
             positiveFeedback:
               wordCount >= 6
@@ -1623,7 +2279,9 @@ Respond ONLY with valid JSON:
             earlyConcluded: false,
             score: computedScore,
             confidenceRating: 'Developing',
+            relevance: computedScore,
             technicalAccuracy: computedScore - 2,
+            completeness: Math.max(40, computedScore - 6),
             communicationClarity: computedScore,
             positiveFeedback: 'Clear and direct starting point.',
             areasForImprovement: 'Interviewers look for real examples, what you personally did, and measurable impact.',
@@ -1646,7 +2304,9 @@ Respond ONLY with valid JSON:
             earlyConcluded: false,
             score: computedScore,
             confidenceRating: computedScore >= 80 ? 'Strong' : 'Good',
+            relevance: Math.min(96, computedScore + 2),
             technicalAccuracy: Math.min(95, computedScore + 2),
+            completeness: Math.min(94, computedScore + 1),
             communicationClarity: Math.min(95, computedScore + 3),
             positiveFeedback: 'Good clarity, natural tone, and strong match with the role.',
             areasForImprovement: 'Keep adding exact numbers or outcomes from your projects when answering.',
@@ -1739,7 +2399,9 @@ Respond ONLY with valid JSON:
           earlyConcluded: false,
           score: computedScore,
           confidenceRating: computedScore >= 80 ? 'Strong' : 'Good',
+          relevance: Math.min(95, computedScore + (hasResumeRelevance ? 2 : 0)),
           technicalAccuracy: Math.min(95, computedScore + (hasResumeRelevance ? 3 : -2)),
+          completeness: Math.max(50, computedScore - 2),
           communicationClarity: Math.min(95, computedScore + 2),
           positiveFeedback: hasResumeRelevance
             ? 'Clear explanation connected well to your practical skills.'

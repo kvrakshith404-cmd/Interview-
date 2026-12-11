@@ -21,7 +21,7 @@ import {
   TrendingUp,
   FileCheck,
 } from 'lucide-react';
-import { VideoMockQuestion, VideoAnswerEvaluation } from '../types';
+import { VideoMockQuestion, VideoAnswerEvaluation, MockInterviewDifficulty } from '../types';
 
 const MOCK_QUESTIONS_DATABASE: Record<string, VideoMockQuestion[]> = {
   'Full Stack Developer': [
@@ -136,6 +136,7 @@ export const VideoMockInterviewRoom: React.FC = () => {
     isVideoRoomOpen,
     setIsVideoRoomOpen,
     videoInterviewRole,
+    saveCompletedInterviewSession,
   } = useApp();
 
   // Selected questions set based on role
@@ -143,6 +144,7 @@ export const VideoMockInterviewRoom: React.FC = () => {
     MOCK_QUESTIONS_DATABASE[videoInterviewRole] ||
     MOCK_QUESTIONS_DATABASE['Full Stack Developer'];
 
+  const [difficulty, setDifficulty] = useState<MockInterviewDifficulty>('Intermediate');
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [isMicOn, setIsMicOn] = useState(true);
   const [isCameraOn, setIsCameraOn] = useState(true);
@@ -153,7 +155,9 @@ export const VideoMockInterviewRoom: React.FC = () => {
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [evaluation, setEvaluation] = useState<VideoAnswerEvaluation | null>(null);
   const [isSessionComplete, setIsSessionComplete] = useState(false);
-  const [allEvaluations, setAllEvaluations] = useState<{ question: VideoMockQuestion; eval: VideoAnswerEvaluation }[]>([]);
+  const [allEvaluations, setAllEvaluations] = useState<
+    { question: VideoMockQuestion; answer: string; eval: VideoAnswerEvaluation }[]
+  >([]);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -459,6 +463,7 @@ export const VideoMockInterviewRoom: React.FC = () => {
           studentAnswer: finalAnswer,
           targetRole: videoInterviewRole,
           questionType: currentQuestion.type,
+          difficulty,
         }),
       });
 
@@ -467,7 +472,7 @@ export const VideoMockInterviewRoom: React.FC = () => {
         setEvaluation(data.data);
         setAllEvaluations((prev) => [
           ...prev,
-          { question: currentQuestion, eval: data.data },
+          { question: currentQuestion, answer: finalAnswer, eval: data.data },
         ]);
       }
     } catch (err) {
@@ -487,6 +492,33 @@ export const VideoMockInterviewRoom: React.FC = () => {
         setIsListening(false);
       }
     } else {
+      if (allEvaluations.length > 0) {
+        const computedAvg = Math.round(
+          allEvaluations.reduce((sum, item) => sum + item.eval.score, 0) /
+            allEvaluations.length
+        );
+        void saveCompletedInterviewSession({
+          interviewId: `vid-${Date.now()}`,
+          jobRole: videoInterviewRole || 'Full Stack Developer',
+          difficulty,
+          questions: allEvaluations.map((item) => item.question.question),
+          answers: allEvaluations.map((item) => item.answer),
+          individualScores: allEvaluations.map((item, idx) => ({
+            questionIndex: idx,
+            questionType: item.question.type,
+            score: item.eval.score,
+            relevance: item.eval.relevance,
+            technicalAccuracy: item.eval.technicalAccuracy,
+            completeness: item.eval.completeness,
+            communicationClarity: item.eval.communicationClarity,
+          })),
+          totalScore: computedAvg,
+          feedback: allEvaluations
+            .map((item, idx) => `Q${idx + 1}: ${item.eval.areasForImprovement}`)
+            .join(' | '),
+          createdAt: new Date().toISOString(),
+        });
+      }
       setIsSessionComplete(true);
     }
   };
@@ -516,7 +548,21 @@ export const VideoMockInterviewRoom: React.FC = () => {
           allEvaluations.reduce((sum, item) => sum + item.eval.score, 0) /
             allEvaluations.length
         )
-      : 84;
+      : 0;
+  const avgTechnical =
+    allEvaluations.length > 0
+      ? Math.round(
+          allEvaluations.reduce((sum, item) => sum + item.eval.technicalAccuracy, 0) /
+            allEvaluations.length
+        )
+      : 0;
+  const avgClarity =
+    allEvaluations.length > 0
+      ? Math.round(
+          allEvaluations.reduce((sum, item) => sum + item.eval.communicationClarity, 0) /
+            allEvaluations.length
+        )
+      : 0;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/90 backdrop-blur-md overflow-y-auto">
@@ -543,11 +589,23 @@ export const VideoMockInterviewRoom: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             {!isSessionComplete && (
-              <span className="hidden sm:inline-block px-3 py-1 rounded-lg bg-slate-800 text-xs font-mono text-slate-300">
-                Question {currentQuestionIndex + 1} of {questionsList.length}
-              </span>
+              <>
+                <select
+                  aria-label="Room Difficulty"
+                  value={difficulty}
+                  onChange={(e) => setDifficulty(e.target.value as MockInterviewDifficulty)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
+                >
+                  <option value="Beginner">Beginner</option>
+                  <option value="Intermediate">Intermediate</option>
+                  <option value="Hard">Hard</option>
+                </select>
+                <span className="hidden sm:inline-block px-3 py-1 rounded-lg bg-slate-800 text-xs font-mono text-slate-300">
+                  Question {currentQuestionIndex + 1} of {questionsList.length}
+                </span>
+              </>
             )}
             <button
               onClick={handleClose}
@@ -775,9 +833,15 @@ export const VideoMockInterviewRoom: React.FC = () => {
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <span>
+                      Relevance: <strong className="text-sky-400">{evaluation.relevance ?? evaluation.score}%</strong>
+                    </span>
                     <span>
                       Accuracy: <strong className="text-emerald-400">{evaluation.technicalAccuracy}%</strong>
+                    </span>
+                    <span>
+                      Completeness: <strong className="text-amber-400">{evaluation.completeness ?? evaluation.score}%</strong>
                     </span>
                     <span>
                       Clarity: <strong className="text-blue-400">{evaluation.communicationClarity}%</strong>
@@ -860,11 +924,11 @@ export const VideoMockInterviewRoom: React.FC = () => {
                 <div className="text-xs font-semibold text-slate-300 mt-1">Overall Interview Readiness</div>
               </div>
               <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700">
-                <div className="text-3xl font-extrabold text-blue-400">89%</div>
+                <div className="text-3xl font-extrabold text-blue-400">{avgTechnical}%</div>
                 <div className="text-xs font-semibold text-slate-300 mt-1">Technical Viva Depth</div>
               </div>
               <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700">
-                <div className="text-3xl font-extrabold text-purple-400">92%</div>
+                <div className="text-3xl font-extrabold text-purple-400">{avgClarity}%</div>
                 <div className="text-xs font-semibold text-slate-300 mt-1">Clarity & Delivery Pace</div>
               </div>
             </div>

@@ -1,8 +1,13 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import {
   signInWithPopup,
   signOut as firebaseSignOut,
   onAuthStateChanged,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendEmailVerification,
+  updateProfile as firebaseUpdateProfile,
+  User as FirebaseUser,
 } from 'firebase/auth';
 import {
   UserProfile,
@@ -13,23 +18,55 @@ import {
   UserSkill,
   ApplicationStatus,
   MockInterviewStage,
+  JobSourceStatus,
+  AIJobRecommendation,
+  AIJobMatchAnalysis,
+  VerificationStatus,
+  ResumeRecord,
+  MockInterviewSession,
+  SkillGapReport,
+  SkillGapResult,
 } from '../types';
-import {
-  MOCK_OPPORTUNITIES,
-  MOCK_LEARNING_RESOURCES,
-} from '../data/mockData';
+import { MOCK_LEARNING_RESOURCES } from '../data/mockData';
 import {
   auth,
   googleProvider,
+  canUseAuthenticatedFirestore,
+  getCurrentIdToken,
+  normalizeApplicationStatus,
+  uploadResumeToStorage,
+  deleteResumeFromStorage,
   loadUserFromFirestore,
   saveUserToFirestore,
+  loadResumesFromFirestore,
+  saveResumeToFirestore,
+  deleteResumeFromFirestore,
+  loadApplicationsFromFirestore,
+  saveApplicationToFirestore,
+  deleteApplicationFromFirestore,
+  loadJobAnalysesFromFirestore,
+  saveJobAnalysisToFirestore,
+  loadInterviewSessionsFromFirestore,
+  saveInterviewSessionToFirestore,
+  loadSkillGapReportsFromFirestore,
+  saveSkillGapReportToFirestore,
+  loadLearningProgressFromFirestore,
+  saveLearningProgressToFirestore,
+  sanitizeFirestoreId,
 } from '../lib/firebase';
 
-const AUTH_SESSION_KEY = 'youth_career_auth_session_v2';
-const ACTIVE_PROFILE_KEY = 'youth_career_user_profile_v2';
-const ACCOUNTS_REGISTRY_KEY = 'youth_career_accounts_v1';
-const APPLICATIONS_KEY_PREFIX = 'youth_career_applications_v2_';
-const LEGACY_APPLICATIONS_KEY = 'youth_career_applications';
+const LEGACY_KEYS_TO_MIGRATE = {
+  AUTH_SESSION: 'youth_career_auth_session_v2',
+  ACTIVE_PROFILE: 'youth_career_user_profile_v2',
+  ACCOUNTS_REGISTRY: 'youth_career_accounts_v1',
+  APPLICATIONS_PREFIX: 'youth_career_applications_v2_',
+  JOB_ANALYSES_PREFIX: 'youth_career_job_analyses_v1_',
+  LEGACY_APPLICATIONS: 'youth_career_applications',
+  RESUME_TEXT: 'youth_career_resume_text',
+  RESUME_SKILLS: 'youth_career_resume_skills',
+  LEARNING_RESOURCES: 'youth_career_learning_resources',
+};
+
 const SEED_APPLICATION_IDS = new Set(['app-seed-1', 'app-seed-2', 'app-seed-3']);
 
 const EMPTY_USER_PROFILE: UserProfile = {
@@ -52,78 +89,15 @@ const EMPTY_USER_PROFILE: UserProfile = {
   openToRemote: true,
   minStipend: 15000,
   skills: [],
+  workExperience: [],
+  projects: [],
+  activeResumeId: '',
+  activeResumeName: '',
+  activeResumeUrl: '',
+  lastLogin: '',
   interests: [],
   bio: '',
 };
-
-function loadAccountsMap(): Record<string, UserProfile> {
-  try {
-    const raw = localStorage.getItem(ACCOUNTS_REGISTRY_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') return parsed;
-    }
-  } catch {
-    // ignore corrupted storage
-  }
-  return {};
-}
-
-function safeSetLocalStorage(key: string, value: string): boolean {
-  try {
-    localStorage.setItem(key, value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function saveAccountToRegistry(profile: UserProfile) {
-  if (!profile.email) return;
-  const key = profile.email.trim().toLowerCase();
-  const accounts = loadAccountsMap();
-  accounts[key] = profile;
-  if (!safeSetLocalStorage(ACCOUNTS_REGISTRY_KEY, JSON.stringify(accounts))) {
-    // Retry without large base64 avatar if browser storage quota is tight
-    const compactProfile: UserProfile = {
-      ...profile,
-      avatarUrl:
-        profile.avatarUrl && profile.avatarUrl.startsWith('data:')
-          ? undefined
-          : profile.avatarUrl,
-    };
-    accounts[key] = compactProfile;
-    safeSetLocalStorage(ACCOUNTS_REGISTRY_KEY, JSON.stringify(accounts));
-  }
-}
-
-function getAccountKey(profile?: Partial<UserProfile> | null): string {
-  const email = profile?.email?.trim().toLowerCase();
-  if (email) return email;
-  const id = profile?.id?.trim().toLowerCase();
-  return id || '';
-}
-
-function loadApplicationsForAccount(accountKey: string): ApplicationItem[] {
-  if (!accountKey) return [];
-  try {
-    const raw = localStorage.getItem(`${APPLICATIONS_KEY_PREFIX}${accountKey}`);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is ApplicationItem =>
-        Boolean(item && typeof item.id === 'string' && !SEED_APPLICATION_IDS.has(item.id))
-    );
-  } catch {
-    return [];
-  }
-}
-
-function saveApplicationsForAccount(accountKey: string, items: ApplicationItem[]) {
-  if (!accountKey) return;
-  safeSetLocalStorage(`${APPLICATIONS_KEY_PREFIX}${accountKey}`, JSON.stringify(items));
-}
 
 function formatNameFromEmail(email: string): string {
   const localPart = email.split('@')[0] || 'Candidate';
@@ -133,6 +107,15 @@ function formatNameFromEmail(email: string): string {
     .split(/\s+/)
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ');
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read uploaded resume file.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 export function validatePasswordCriteria(password: string) {
@@ -145,7 +128,7 @@ export function validatePasswordCriteria(password: string) {
 }
 
 interface AuthActionResult {
-  status: 'signed_in' | 'needs_onboarding' | 'error';
+  status: 'signed_in' | 'needs_onboarding' | 'needs_verification' | 'error';
   error?: string;
 }
 
@@ -159,14 +142,35 @@ interface OnboardingPayload {
   avatarUrl?: string;
 }
 
+interface LinkVerificationResult {
+  status: VerificationStatus;
+  note: string;
+  checkedAt: string;
+  httpStatus?: number;
+}
+
 interface AppContextType {
   user: UserProfile;
   updateProfile: (updated: Partial<UserProfile>) => void;
   addSkill: (skill: UserSkill) => void;
   removeSkill: (skillName: string) => void;
   opportunities: Opportunity[];
+  jobsLoading: boolean;
+  jobsError: string | null;
+  jobSources: JobSourceStatus[];
+  jobsFetchedAt: string | null;
+  refreshJobs: (forceRefresh?: boolean, queryHint?: string) => Promise<void>;
+  aiRecommendations: AIJobRecommendation[];
+  aiRecsLoading: boolean;
+  fetchAiRecommendations: () => Promise<void>;
+  jobAnalyses: Record<string, AIJobMatchAnalysis>;
+  jobAnalysisLoadingId: string | null;
+  analyzeJobCompatibility: (opportunity: Opportunity) => Promise<AIJobMatchAnalysis | null>;
+  verifyJobAvailability: (jobId: string) => Promise<LinkVerificationResult | null>;
   applications: ApplicationItem[];
   saveOpportunity: (opportunity: Opportunity) => void;
+  startApplicationWorkflow: (opportunity: Opportunity, customNotes?: string) => Promise<void>;
+  confirmApplicationSubmitted: (opportunity: Opportunity, customNotes?: string) => Promise<void>;
   applyToOpportunity: (opportunity: Opportunity, customNotes?: string) => void;
   updateApplicationStatus: (
     appId: string,
@@ -177,6 +181,20 @@ interface AppContextType {
   deleteApplication: (appId: string) => void;
   isOpportunitySaved: (opId: string) => boolean;
   getOpportunityApplication: (opId: string) => ApplicationItem | undefined;
+  resumes: ResumeRecord[];
+  uploadAndAnalyzeResume: (options: {
+    file?: File;
+    resumeText?: string;
+    targetRole?: string;
+  }) => Promise<ResumeRecord>;
+  deleteResumeRecord: (resumeId: string) => Promise<void>;
+  interviewHistory: MockInterviewSession[];
+  saveCompletedInterviewSession: (session: Omit<MockInterviewSession, 'uid'>) => Promise<void>;
+  skillGapReports: SkillGapReport[];
+  saveSkillGapReportFromResult: (
+    result: SkillGapResult,
+    currentSkills: string[]
+  ) => Promise<void>;
   learningResources: LearningResource[];
   toggleEnrollResource: (resId: string) => void;
   toggleCompleteResource: (resId: string) => void;
@@ -200,14 +218,18 @@ interface AppContextType {
   calculateMatchScore: (op: Opportunity) => number;
   isSignedIn: boolean;
   needsOnboarding: boolean;
+  needsEmailVerification: boolean;
+  unverifiedEmail: string;
   pendingAuthDraft: Partial<UserProfile> | null;
   authLoading: boolean;
   authenticateWithEmailPassword: (
     email: string,
     password: string,
     mode: 'signin' | 'signup'
-  ) => AuthActionResult;
+  ) => Promise<AuthActionResult>;
   signInWithGoogle: () => Promise<AuthActionResult>;
+  checkEmailVerificationStatus: () => Promise<AuthActionResult>;
+  resendVerificationEmail: () => Promise<{ ok: boolean; message: string }>;
   completeOnboarding: (payload: OnboardingPayload) => Promise<void>;
   cancelOnboarding: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -230,118 +252,35 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // 1. User Profile State (no automatic dummy account login)
-  const [user, setUser] = useState<UserProfile>(() => {
-    const hasSession = localStorage.getItem(AUTH_SESSION_KEY) === 'true';
-    const saved = localStorage.getItem(ACTIVE_PROFILE_KEY);
-    if (hasSession && saved) {
-      try {
-        const parsed = JSON.parse(saved) as UserProfile;
-        if (parsed && parsed.email && parsed.onboardingCompleted) {
-          return parsed;
-        }
-      } catch {
-        // ignore corrupted storage
-      }
-    }
-    return EMPTY_USER_PROFILE;
-  });
-
-  const [isSignedIn, setIsSignedIn] = useState<boolean>(() => {
-    const hasSession = localStorage.getItem(AUTH_SESSION_KEY) === 'true';
-    const saved = localStorage.getItem(ACTIVE_PROFILE_KEY);
-    if (hasSession && saved) {
-      try {
-        const parsed = JSON.parse(saved) as UserProfile;
-        return Boolean(parsed && parsed.email && parsed.onboardingCompleted);
-      } catch {
-        return false;
-      }
-    }
-    return false;
-  });
-
+  const [user, setUser] = useState<UserProfile>(EMPTY_USER_PROFILE);
+  const [isSignedIn, setIsSignedIn] = useState<boolean>(false);
   const [needsOnboarding, setNeedsOnboarding] = useState<boolean>(false);
+  const [needsEmailVerification, setNeedsEmailVerification] = useState<boolean>(false);
+  const [unverifiedEmail, setUnverifiedEmail] = useState<string>('');
   const [pendingAuthDraft, setPendingAuthDraft] = useState<Partial<UserProfile> | null>(null);
-  const [authLoading, setAuthLoading] = useState<boolean>(false);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
 
-  // Sync Firebase Auth session if page reloads with a signed-in Google user
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (!fbUser) return;
-      const hasSession = localStorage.getItem(AUTH_SESSION_KEY) === 'true';
-      if (!hasSession) return;
-      try {
-        const remote = await loadUserFromFirestore(fbUser.uid);
-        if (remote && remote.onboardingCompleted) {
-          setUser((prev) => ({ ...prev, ...remote }));
-          setApplications(loadApplicationsForAccount(getAccountKey(remote)));
-          saveAccountToRegistry(remote);
-        }
-      } catch {
-        // local profile remains active if offline or uninitialized
-      }
-    });
-    return () => unsubscribe();
-  }, []);
-
-  // 2. Active Tab
   const [activeTab, setActiveTab] = useState<string>('dashboard');
 
-  // 3. Opportunities
-  const [opportunities] = useState<Opportunity[]>(MOCK_OPPORTUNITIES);
+  const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
+  const [jobsLoading, setJobsLoading] = useState<boolean>(true);
+  const [jobsError, setJobsError] = useState<string | null>(null);
+  const [jobSources, setJobSources] = useState<JobSourceStatus[]>([]);
+  const [jobsFetchedAt, setJobsFetchedAt] = useState<string | null>(null);
 
-  // 4. Applications (scoped per signed-in account; new accounts always start empty)
-  const [applications, setApplications] = useState<ApplicationItem[]>(() => {
-    try {
-      localStorage.removeItem(LEGACY_APPLICATIONS_KEY);
-    } catch {
-      // ignore storage errors
-    }
-    const hasSession = localStorage.getItem(AUTH_SESSION_KEY) === 'true';
-    const savedProfile = localStorage.getItem(ACTIVE_PROFILE_KEY);
-    if (hasSession && savedProfile) {
-      try {
-        const parsed = JSON.parse(savedProfile) as UserProfile;
-        if (parsed && parsed.email && parsed.onboardingCompleted) {
-          return loadApplicationsForAccount(getAccountKey(parsed));
-        }
-      } catch {
-        // ignore corrupted profile
-      }
-    }
-    return [];
-  });
+  const [aiRecommendations, setAiRecommendations] = useState<AIJobRecommendation[]>([]);
+  const [aiRecsLoading, setAiRecsLoading] = useState<boolean>(false);
+  const [jobAnalyses, setJobAnalyses] = useState<Record<string, AIJobMatchAnalysis>>({});
+  const [jobAnalysisLoadingId, setJobAnalysisLoadingId] = useState<string | null>(null);
 
-  // 5. Learning Resources (preserve enrollment/completion while hydrating latest direct links)
-  const [learningResources, setLearningResources] = useState<LearningResource[]>(() => {
-    const saved = localStorage.getItem('youth_career_learning_resources');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          const statusMap = new Map<string, { enrolled: boolean; completed: boolean }>();
-          parsed.forEach((item: any) => {
-            if (item && typeof item.id === 'string') {
-              statusMap.set(item.id, {
-                enrolled: Boolean(item.enrolled),
-                completed: Boolean(item.completed),
-              });
-            }
-          });
-          return MOCK_LEARNING_RESOURCES.map((fresh) => {
-            const st = statusMap.get(fresh.id);
-            return st ? { ...fresh, enrolled: st.enrolled, completed: st.completed } : fresh;
-          });
-        }
-      } catch {
-        // fallback
-      }
-    }
-    return MOCK_LEARNING_RESOURCES;
-  });
+  const [applications, setApplications] = useState<ApplicationItem[]>([]);
+  const [resumes, setResumes] = useState<ResumeRecord[]>([]);
+  const [interviewHistory, setInterviewHistory] = useState<MockInterviewSession[]>([]);
+  const [skillGapReports, setSkillGapReports] = useState<SkillGapReport[]>([]);
+  const [learningResources, setLearningResources] = useState<LearningResource[]>(
+    MOCK_LEARNING_RESOURCES
+  );
 
-  // 6. Real-Time Dynamic Notifications
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [readNotificationIds, setReadNotificationIds] = useState<Record<string, boolean>>(() => {
     try {
@@ -352,191 +291,196 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
-  // 7. Modals & Deep Navigation State
   const [selectedOpportunity, setSelectedOpportunity] = useState<Opportunity | null>(null);
   const [autoOpenApplyForm, setAutoOpenApplyForm] = useState<boolean>(false);
   const [learningSkillFilter, setLearningSkillFilter] = useState<string>('All');
   const [interviewTarget, setInterviewTarget] = useState<Opportunity | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
 
-  // 8. Unified Mock Interview Hub
   const [isVideoRoomOpen, setIsVideoRoomOpen] = useState<boolean>(false);
-  const [videoInterviewRole, setVideoInterviewRole] = useState<string>(
-    user.targetRole || 'Full Stack Developer'
-  );
+  const [videoInterviewRole, setVideoInterviewRole] = useState<string>('Full Stack Developer');
   const [mockInterviewStage, setMockInterviewStage] = useState<MockInterviewStage>('resume');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [resumeText, setResumeText] = useState<string>(() => {
-    return localStorage.getItem('youth_career_resume_text') || '';
-  });
-  const [resumeSkills, setResumeSkills] = useState<string[]>(() => {
-    const saved = localStorage.getItem('youth_career_resume_skills');
-    if (saved) {
+  const [resumeText, setResumeText] = useState<string>('');
+  const [resumeSkills, setResumeSkills] = useState<string[]>([]);
+
+  // Safe migration helper: persists legacy localStorage data (if any) to Firestore first,
+  // and only clears PII localStorage keys inside `try` after all Firestore writes settle cleanly.
+  const migrateLegacyLocalStorageToFirestore = useCallback(
+    async (uid: string, email: string, activeProfile: UserProfile) => {
+      if (!canUseAuthenticatedFirestore(uid)) return;
+      const accountKey = email.trim().toLowerCase();
       try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch {
-        // fallback
-      }
-    }
-    return user.skills.map((s) => s.name);
-  });
+        // 1. Migrate legacy non-seed applications
+        const legacyAppKeys = [
+          accountKey ? `${LEGACY_KEYS_TO_MIGRATE.APPLICATIONS_PREFIX}${accountKey}` : '',
+          `${LEGACY_KEYS_TO_MIGRATE.APPLICATIONS_PREFIX}${uid.toLowerCase()}`,
+        ].filter(Boolean);
 
-  useEffect(() => {
-    if (resumeText) {
-      localStorage.setItem('youth_career_resume_text', resumeText);
-    }
-  }, [resumeText]);
-
-  useEffect(() => {
-    localStorage.setItem('youth_career_resume_skills', JSON.stringify(resumeSkills));
-  }, [resumeSkills]);
-
-  useEffect(() => {
-    if (isSignedIn && user.email) {
-      localStorage.setItem(ACTIVE_PROFILE_KEY, JSON.stringify(user));
-      saveAccountToRegistry(user);
-    }
-  }, [user, isSignedIn]);
-
-  useEffect(() => {
-    if (!isSignedIn) return;
-    const accountKey = getAccountKey(user);
-    if (!accountKey) return;
-    saveApplicationsForAccount(accountKey, applications);
-  }, [applications, isSignedIn, user.email, user.id]);
-
-  useEffect(() => {
-    localStorage.setItem('youth_career_learning_resources', JSON.stringify(learningResources));
-  }, [learningResources]);
-
-  useEffect(() => {
-    localStorage.setItem(AUTH_SESSION_KEY, isSignedIn ? 'true' : 'false');
-  }, [isSignedIn]);
-
-  // Auth Actions
-  const authenticateWithEmailPassword = (
-    email: string,
-    password: string,
-    mode: 'signin' | 'signup'
-  ): AuthActionResult => {
-    const trimmedEmail = email.trim();
-    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!trimmedEmail || !emailPattern.test(trimmedEmail)) {
-      return { status: 'error', error: 'Please enter a valid email address (for example, name@example.com).' };
-    }
-
-    if (!password || password.length < 6) {
-      return {
-        status: 'error',
-        error: 'Password must be at least 6 characters long.',
-      };
-    }
-
-    // Clear any lingering Firebase Auth session from a different email before email/password onboarding
-    if (
-      auth.currentUser &&
-      auth.currentUser.email &&
-      auth.currentUser.email.trim().toLowerCase() !== trimmedEmail.toLowerCase()
-    ) {
-      firebaseSignOut(auth).catch(() => {});
-    }
-
-    const accounts = loadAccountsMap();
-    const key = trimmedEmail.toLowerCase();
-    const existingAccount = accounts[key];
-
-    if (existingAccount) {
-      if (!existingAccount.password) {
-        if (mode === 'signin') {
-          return {
-            status: 'error',
-            error:
-              'This email was registered with Google Sign-In. Please click "Sign in with Google" or use Sign Up to set a password.',
-          };
+        for (const storageKey of legacyAppKeys) {
+          const rawApps = localStorage.getItem(storageKey);
+          if (rawApps) {
+            const parsed = JSON.parse(rawApps);
+            if (Array.isArray(parsed)) {
+              for (const item of parsed) {
+                if (item && typeof item.id === 'string' && !SEED_APPLICATION_IDS.has(item.id)) {
+                  await saveApplicationToFirestore(
+                    uid,
+                    {
+                      ...item,
+                      status: normalizeApplicationStatus(item.status),
+                    },
+                    activeProfile
+                  );
+                }
+              }
+            }
+          }
         }
-      } else if (existingAccount.password !== password) {
-        return {
-          status: 'error',
-          error:
-            mode === 'signup'
-              ? 'An account with this email already exists. Please enter its password or click Sign In.'
-              : 'Incorrect password for this email address.',
-        };
+
+        // 2. Migrate legacy job analyses
+        const legacyAnalysisKey = accountKey
+          ? `${LEGACY_KEYS_TO_MIGRATE.JOB_ANALYSES_PREFIX}${accountKey}`
+          : '';
+        if (legacyAnalysisKey) {
+          const rawAnalyses = localStorage.getItem(legacyAnalysisKey);
+          if (rawAnalyses) {
+            const parsed = JSON.parse(rawAnalyses);
+            if (parsed && typeof parsed === 'object') {
+              for (const analysis of Object.values(parsed) as AIJobMatchAnalysis[]) {
+                if (analysis?.jobId) {
+                  await saveJobAnalysisToFirestore(uid, analysis, activeProfile);
+                }
+              }
+            }
+          }
+        }
+
+        // 3. Migrate legacy learning progress if any item was enrolled/completed
+        const rawLearning = localStorage.getItem(LEGACY_KEYS_TO_MIGRATE.LEARNING_RESOURCES);
+        if (rawLearning) {
+          const parsed = JSON.parse(rawLearning);
+          if (Array.isArray(parsed)) {
+            for (const res of parsed) {
+              if (res && res.id && (res.enrolled || res.completed)) {
+                await saveLearningProgressToFirestore(
+                  uid,
+                  {
+                    progressId: sanitizeFirestoreId(res.id, 'lr'),
+                    uid,
+                    resourceId: String(res.id),
+                    title: String(res.title || 'Learning Course'),
+                    skillCovered: String(res.skillCovered || 'Core Skill'),
+                    enrolled: Boolean(res.enrolled),
+                    completed: Boolean(res.completed),
+                  },
+                  activeProfile
+                );
+              }
+            }
+          }
+        }
+
+        // Only delete legacy PII/password/token keys after verified Firestore migration succeeds
+        const keysToRemove: string[] = [
+          LEGACY_KEYS_TO_MIGRATE.AUTH_SESSION,
+          LEGACY_KEYS_TO_MIGRATE.ACTIVE_PROFILE,
+          LEGACY_KEYS_TO_MIGRATE.ACCOUNTS_REGISTRY,
+          LEGACY_KEYS_TO_MIGRATE.LEGACY_APPLICATIONS,
+          LEGACY_KEYS_TO_MIGRATE.RESUME_TEXT,
+          LEGACY_KEYS_TO_MIGRATE.RESUME_SKILLS,
+          LEGACY_KEYS_TO_MIGRATE.LEARNING_RESOURCES,
+          ...legacyAppKeys,
+        ];
+        if (legacyAnalysisKey) keysToRemove.push(legacyAnalysisKey);
+        keysToRemove.forEach((k) => {
+          try {
+            localStorage.removeItem(k);
+          } catch {
+            // ignore
+          }
+        });
+      } catch {
+        // Keep legacy data untouched if Firestore write fails; will retry next verified login
       }
+    },
+    []
+  );
 
-      const hydratedAccount: UserProfile = {
-        ...existingAccount,
-        password: existingAccount.password || password,
-        skills: Array.isArray(existingAccount.skills) ? existingAccount.skills : [],
-        lookingFor: Array.isArray(existingAccount.lookingFor) ? existingAccount.lookingFor : [],
-      };
+  const hydrateUserFirestoreCollections = useCallback(
+    async (uid: string, profile: UserProfile) => {
+      if (!canUseAuthenticatedFirestore(uid)) return;
+      try {
+        await migrateLegacyLocalStorageToFirestore(uid, profile.email, profile);
 
-      if (hydratedAccount.onboardingCompleted) {
-        setUser(hydratedAccount);
-        setApplications(loadApplicationsForAccount(getAccountKey(hydratedAccount)));
-        setVideoInterviewRole(hydratedAccount.targetRole || 'Full Stack Developer');
-        setResumeSkills(hydratedAccount.skills.map((s) => s.name));
-        setIsSignedIn(true);
-        setNeedsOnboarding(false);
-        setPendingAuthDraft(null);
-        setActiveTab('dashboard');
-        safeSetLocalStorage(AUTH_SESSION_KEY, 'true');
-        safeSetLocalStorage(ACTIVE_PROFILE_KEY, JSON.stringify(hydratedAccount));
-        setNotifications((prev) => [
-          {
-            id: `notif-${Date.now()}`,
-            title: 'Welcome Back!',
-            message: `Signed in as ${hydratedAccount.name}.`,
-            time: 'Just now',
-            read: false,
-            type: 'system',
-          },
-          ...prev,
+        const [
+          remoteResumes,
+          remoteApps,
+          remoteAnalyses,
+          remoteInterviews,
+          remoteSkillReports,
+          remoteLearningMap,
+        ] = await Promise.all([
+          loadResumesFromFirestore(uid),
+          loadApplicationsFromFirestore(uid),
+          loadJobAnalysesFromFirestore(uid),
+          loadInterviewSessionsFromFirestore(uid),
+          loadSkillGapReportsFromFirestore(uid),
+          loadLearningProgressFromFirestore(uid),
         ]);
-        return { status: 'signed_in' };
+
+        setResumes(remoteResumes);
+        if (remoteResumes.length > 0) {
+          const latest = remoteResumes[0];
+          if (latest.extractedText) setResumeText(latest.extractedText);
+          if (latest.extractedSkills.length > 0) {
+            setResumeSkills(latest.extractedSkills);
+          } else {
+            setResumeSkills(profile.skills.map((s) => s.name));
+          }
+        } else {
+          setResumeSkills(profile.skills.map((s) => s.name));
+        }
+
+        setApplications(remoteApps);
+        setJobAnalyses(remoteAnalyses);
+        setInterviewHistory(remoteInterviews);
+        setSkillGapReports(remoteSkillReports);
+
+        setLearningResources(
+          MOCK_LEARNING_RESOURCES.map((item) => {
+            const remote = remoteLearningMap[item.id];
+            return remote
+              ? { ...item, enrolled: remote.enrolled, completed: remote.completed }
+              : { ...item, enrolled: false, completed: false };
+          })
+        );
+      } catch {
+        // Structured Firestore error already logged by handleFirestoreError
+      }
+    },
+    [migrateLegacyLocalStorageToFirestore]
+  );
+
+  const handleAuthenticatedFirebaseUser = useCallback(
+    async (fbUser: FirebaseUser): Promise<AuthActionResult> => {
+      const fbEmail = (fbUser.email || '').trim();
+      if (!fbUser.emailVerified) {
+        setNeedsEmailVerification(true);
+        setUnverifiedEmail(fbEmail);
+        setIsSignedIn(false);
+        setNeedsOnboarding(false);
+        return { status: 'needs_verification' };
       }
 
-      setPendingAuthDraft(hydratedAccount);
-      setNeedsOnboarding(true);
-      setIsSignedIn(false);
-      return { status: 'needs_onboarding' };
-    }
-
-    // New user (Sign Up or Sign In with a brand-new email+password proceeds to onboarding)
-    const draft: Partial<UserProfile> = {
-      id: `usr_${Date.now()}`,
-      email: trimmedEmail,
-      password,
-      name: formatNameFromEmail(trimmedEmail),
-      onboardingCompleted: false,
-    };
-    setPendingAuthDraft(draft);
-    setNeedsOnboarding(true);
-    setIsSignedIn(false);
-    return { status: 'needs_onboarding' };
-  };
-
-  const signInWithGoogle = async (): Promise<AuthActionResult> => {
-    setAuthLoading(true);
-    try {
-      const result = await signInWithPopup(auth, googleProvider);
-      const fbUser = result.user;
-      const fbEmail = (fbUser.email || '').trim();
+      setNeedsEmailVerification(false);
+      setUnverifiedEmail('');
 
       let existingProfile: UserProfile | null = null;
       try {
-        existingProfile = await Promise.race([
-          loadUserFromFirestore(fbUser.uid),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
-        ]);
+        existingProfile = await loadUserFromFirestore(fbUser.uid);
       } catch {
-        // Fallback to local account registry if Firestore read fails
-      }
-
-      if (!existingProfile && fbEmail) {
-        const accounts = loadAccountsMap();
-        existingProfile = accounts[fbEmail.toLowerCase()] || null;
+        existingProfile = null;
       }
 
       if (existingProfile && existingProfile.onboardingCompleted) {
@@ -545,31 +489,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id: fbUser.uid,
           email: fbEmail || existingProfile.email,
           avatarUrl: existingProfile.avatarUrl || fbUser.photoURL || undefined,
+          lastLogin: new Date().toISOString(),
           skills: Array.isArray(existingProfile.skills) ? existingProfile.skills : [],
           lookingFor: Array.isArray(existingProfile.lookingFor) ? existingProfile.lookingFor : [],
+          workExperience: Array.isArray(existingProfile.workExperience)
+            ? existingProfile.workExperience
+            : [],
+          projects: Array.isArray(existingProfile.projects) ? existingProfile.projects : [],
         };
+
         setUser(hydrated);
-        setApplications(loadApplicationsForAccount(getAccountKey(hydrated)));
-        saveAccountToRegistry(hydrated);
         setVideoInterviewRole(hydrated.targetRole || 'Full Stack Developer');
         setResumeSkills(hydrated.skills.map((s) => s.name));
         setIsSignedIn(true);
         setNeedsOnboarding(false);
         setPendingAuthDraft(null);
-        setActiveTab('dashboard');
-        safeSetLocalStorage(AUTH_SESSION_KEY, 'true');
-        safeSetLocalStorage(ACTIVE_PROFILE_KEY, JSON.stringify(hydrated));
-        setNotifications((prev) => [
-          {
-            id: `notif-${Date.now()}`,
-            title: 'Signed in with Google',
-            message: `Welcome back, ${hydrated.name}!`,
-            time: 'Just now',
-            read: false,
-            type: 'system',
-          },
-          ...prev,
-        ]);
+        saveUserToFirestore(fbUser.uid, hydrated).catch(() => {});
+        await hydrateUserFirestoreCollections(fbUser.uid, hydrated);
         return { status: 'signed_in' };
       }
 
@@ -584,17 +520,372 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setNeedsOnboarding(true);
       setIsSignedIn(false);
       return { status: 'needs_onboarding' };
+    },
+    [hydrateUserFirestoreCollections]
+  );
+
+  // Sync strictly from Firebase Authentication state
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        setUser(EMPTY_USER_PROFILE);
+        setIsSignedIn(false);
+        setNeedsOnboarding(false);
+        setNeedsEmailVerification(false);
+        setUnverifiedEmail('');
+        setPendingAuthDraft(null);
+        setApplications([]);
+        setResumes([]);
+        setJobAnalyses({});
+        setInterviewHistory([]);
+        setSkillGapReports([]);
+        setLearningResources(MOCK_LEARNING_RESOURCES);
+        setResumeText('');
+        setResumeSkills([]);
+        setAuthLoading(false);
+        return;
+      }
+
+      try {
+        await handleAuthenticatedFirebaseUser(fbUser);
+      } finally {
+        setAuthLoading(false);
+      }
+    });
+    return () => unsubscribe();
+  }, [handleAuthenticatedFirebaseUser]);
+
+  const refreshJobs = useCallback(async (forceRefresh = false, queryHint?: string) => {
+    setJobsLoading(true);
+    setJobsError(null);
+    try {
+      const params = new URLSearchParams();
+      if (forceRefresh) params.set('refresh', 'true');
+      if (queryHint?.trim()) params.set('q', queryHint.trim());
+      const qs = params.toString();
+      const response = await fetch(`/api/jobs${qs ? `?${qs}` : ''}`);
+      const json = await response.json();
+      if (!response.ok || !json.success) {
+        throw new Error(json.error || `Failed to load external job sources (${response.status})`);
+      }
+      const nextJobs: Opportunity[] = Array.isArray(json.jobs) ? json.jobs : [];
+      setOpportunities(nextJobs);
+      setJobSources(Array.isArray(json.sources) ? json.sources : []);
+      setJobsFetchedAt(typeof json.fetchedAt === 'string' ? json.fetchedAt : new Date().toISOString());
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to fetch real-time job feeds right now.';
+      setJobsError(msg);
+    } finally {
+      setJobsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshJobs(false);
+  }, [refreshJobs]);
+
+  const calculateMatchScore = useCallback(
+    (op: Opportunity): number => {
+      const userSkillNames = new Set(user.skills.map((s) => s.name.toLowerCase()));
+      if (userSkillNames.size === 0) {
+        const targetWords = (user.targetRole || '')
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((w) => w.length > 2);
+        const titleLower = op.title.toLowerCase();
+        const roleHits = targetWords.filter((w) => titleLower.includes(w)).length;
+        return Math.min(72, 42 + roleHits * 12);
+      }
+
+      let matchedCount = 0;
+      op.skillsRequired.forEach((reqSkill) => {
+        const reqLower = reqSkill.toLowerCase();
+        if (
+          userSkillNames.has(reqLower) ||
+          Array.from(userSkillNames).some((s) => s.includes(reqLower) || reqLower.includes(s))
+        ) {
+          matchedCount++;
+        }
+      });
+
+      let score = 42;
+      if (op.skillsRequired.length > 0) {
+        const skillRatio = matchedCount / op.skillsRequired.length;
+        score = Math.round(skillRatio * 68 + 22);
+      } else {
+        const descLower = `${op.title} ${op.description}`.toLowerCase();
+        const textMatches = Array.from(userSkillNames).filter((s) => descLower.includes(s)).length;
+        score = Math.min(84, 44 + textMatches * 12);
+      }
+
+      if (
+        op.mode === 'Remote' ||
+        user.preferredLocations.some((loc) => op.location.toLowerCase().includes(loc.toLowerCase()))
+      ) {
+        score += 8;
+      }
+
+      return Math.min(98, Math.max(35, score));
+    },
+    [user.skills, user.targetRole, user.preferredLocations]
+  );
+
+  const fetchAiRecommendations = useCallback(async () => {
+    if (opportunities.length === 0) return;
+    setAiRecsLoading(true);
+    try {
+      const topPool = [...opportunities]
+        .map((op) => ({ op, score: calculateMatchScore(op) }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 18)
+        .map(({ op }) => ({
+          id: op.id,
+          title: op.title,
+          company: op.company,
+          type: op.type,
+          location: op.location,
+          mode: op.mode,
+          sourceName: op.sourceName,
+          skillsRequired: op.skillsRequired,
+          description: op.description.slice(0, 350),
+        }));
+
+      const response = await fetch('/api/ai/recommendations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userProfile: {
+            name: user.name,
+            targetRole: user.targetRole,
+            location: user.location,
+            skills: user.skills,
+          },
+          availableOpportunities: topPool,
+          resumeText: resumeText.slice(0, 1000),
+        }),
+      });
+      const json = await response.json();
+      if (response.ok && json.success && Array.isArray(json.data)) {
+        setAiRecommendations(json.data);
+      }
+    } catch {
+      // Silent fallback
+    } finally {
+      setAiRecsLoading(false);
+    }
+  }, [opportunities, calculateMatchScore, user.name, user.targetRole, user.location, user.skills, resumeText]);
+
+  const analyzeJobCompatibility = async (
+    opportunity: Opportunity
+  ): Promise<AIJobMatchAnalysis | null> => {
+    setJobAnalysisLoadingId(opportunity.id);
+    try {
+      const response = await fetch('/api/ai/job-match', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userProfile: {
+            name: user.name,
+            targetRole: user.targetRole,
+            educationLevel: user.educationLevel,
+            branch: user.branch,
+            bio: user.bio,
+            skills: user.skills,
+          },
+          opportunity,
+          resumeText: resumeText.slice(0, 2200),
+        }),
+      });
+      const json = await response.json();
+      if (!response.ok || !json.success || !json.data) {
+        return null;
+      }
+      const analysis = json.data as AIJobMatchAnalysis;
+      setJobAnalyses((prev) => ({
+        ...prev,
+        [opportunity.id]: analysis,
+      }));
+      if (canUseAuthenticatedFirestore(user.id)) {
+        saveJobAnalysisToFirestore(user.id, analysis, user).catch(() => {});
+      }
+      return analysis;
+    } catch {
+      return null;
+    } finally {
+      setJobAnalysisLoadingId(null);
+    }
+  };
+
+  const verifyJobAvailability = async (
+    jobId: string
+  ): Promise<LinkVerificationResult | null> => {
+    try {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/verify`, {
+        method: 'POST',
+      });
+      const json = await response.json();
+      if (!response.ok || !json.success || !json.data) {
+        return null;
+      }
+      const result = json.data as LinkVerificationResult;
+      setOpportunities((prev) =>
+        prev.map((op) =>
+          op.id === jobId
+            ? {
+                ...op,
+                verificationStatus: result.status,
+                verificationNote: result.note,
+              }
+            : op
+        )
+      );
+      setSelectedOpportunity((prev) =>
+        prev && prev.id === jobId
+          ? {
+              ...prev,
+              verificationStatus: result.status,
+              verificationNote: result.note,
+            }
+          : prev
+      );
+      return result;
+    } catch {
+      return null;
+    }
+  };
+
+  // Real Firebase Email/Password Auth
+  const authenticateWithEmailPassword = async (
+    email: string,
+    password: string,
+    mode: 'signin' | 'signup'
+  ): Promise<AuthActionResult> => {
+    const trimmedEmail = email.trim();
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!trimmedEmail || !emailPattern.test(trimmedEmail)) {
+      return {
+        status: 'error',
+        error: 'Please enter a valid email address (for example, name@example.com).',
+      };
+    }
+
+    if (!password || password.length < 6) {
+      return {
+        status: 'error',
+        error: 'Password must be at least 6 characters long.',
+      };
+    }
+
+    setAuthLoading(true);
+    try {
+      if (mode === 'signup') {
+        const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+        await firebaseUpdateProfile(cred.user, {
+          displayName: formatNameFromEmail(trimmedEmail),
+        });
+        await sendEmailVerification(cred.user);
+        setNeedsEmailVerification(true);
+        setUnverifiedEmail(trimmedEmail);
+        setIsSignedIn(false);
+        return { status: 'needs_verification' };
+      }
+
+      const cred = await signInWithEmailAndPassword(auth, trimmedEmail, password);
+      if (!cred.user.emailVerified) {
+        setNeedsEmailVerification(true);
+        setUnverifiedEmail(trimmedEmail);
+        setIsSignedIn(false);
+        return { status: 'needs_verification' };
+      }
+      return await handleAuthenticatedFirebaseUser(cred.user);
+    } catch (error: unknown) {
+      const code = (error as { code?: string })?.code || '';
+      const rawMsg = error instanceof Error ? error.message : '';
+      let message = 'Authentication failed. Please try again.';
+      if (code === 'auth/email-already-in-use') {
+        message = 'An account with this email already exists. Click "Sign In" below instead.';
+      } else if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
+        message = 'Incorrect email or password. Please verify and try again.';
+      } else if (code === 'auth/user-not-found') {
+        message = 'No account found with this email. Click "Sign Up (New Account)" first.';
+      } else if (code === 'auth/operation-not-allowed') {
+        message =
+          'Email/Password sign-in is disabled in Firebase Console. Enable Email/Password under Authentication → Sign-in method, or use Sign in with Google.';
+      } else if (code === 'auth/too-many-requests') {
+        message = 'Too many attempts. Wait a moment before trying again.';
+      } else if (rawMsg) {
+        message = rawMsg;
+      }
+      return { status: 'error', error: message };
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const checkEmailVerificationStatus = async (): Promise<AuthActionResult> => {
+    const current = auth.currentUser;
+    if (!current) {
+      return { status: 'error', error: 'No active account session found. Please sign in again.' };
+    }
+    setAuthLoading(true);
+    try {
+      await current.reload();
+      const refreshed = auth.currentUser;
+      if (refreshed && refreshed.emailVerified) {
+        return await handleAuthenticatedFirebaseUser(refreshed);
+      }
+      return {
+        status: 'needs_verification',
+        error: 'Email is not verified yet. Click the link in your inbox (check spam) and try again.',
+      };
+    } catch (error: unknown) {
+      return {
+        status: 'error',
+        error: error instanceof Error ? error.message : 'Could not verify status right now.',
+      };
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const resendVerificationEmail = async (): Promise<{ ok: boolean; message: string }> => {
+    const current = auth.currentUser;
+    if (!current) {
+      return { ok: false, message: 'Session expired. Please sign in again.' };
+    }
+    try {
+      await sendEmailVerification(current);
+      return {
+        ok: true,
+        message: `Verification email resent to ${current.email}. Check your inbox and spam folder.`,
+      };
+    } catch (error: unknown) {
+      return {
+        ok: false,
+        message:
+          error instanceof Error ? error.message : 'Please wait a moment before resending.',
+      };
+    }
+  };
+
+  const signInWithGoogle = async (): Promise<AuthActionResult> => {
+    setAuthLoading(true);
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      return await handleAuthenticatedFirebaseUser(result.user);
     } catch (error: unknown) {
       const rawMsg = error instanceof Error ? error.message : '';
-      const message = rawMsg.includes('popup-closed-by-user') || rawMsg.includes('cancelled-popup-request')
-        ? 'Google sign-in popup was closed before finishing. Please try again.'
-        : rawMsg.includes('popup-blocked')
-        ? 'Popup was blocked by your browser. Allow popups for this site or sign up with your email and password above.'
-        : rawMsg.includes('unauthorized-domain')
-        ? 'Google sign-in is not authorized on this preview domain. Please sign up with your email and password above.'
-        : rawMsg.includes('network-request-failed')
-        ? 'Network connection issue during Google sign-in. Please check your internet or sign up with email above.'
-        : rawMsg || 'Google sign-in failed. Please try signing up with email and password above.';
+      const message =
+        rawMsg.includes('popup-closed-by-user') || rawMsg.includes('cancelled-popup-request')
+          ? 'Google sign-in popup was closed before finishing. Please try again.'
+          : rawMsg.includes('popup-blocked')
+          ? 'Popup was blocked by your browser. Allow popups for this site or sign up with your email above.'
+          : rawMsg.includes('unauthorized-domain')
+          ? 'Google sign-in is not authorized on this preview domain.'
+          : rawMsg.includes('network-request-failed')
+          ? 'Network connection issue during Google sign-in. Please check your internet connection.'
+          : rawMsg || 'Google sign-in failed. Please try again.';
       return { status: 'error', error: message };
     } finally {
       setAuthLoading(false);
@@ -602,17 +893,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const completeOnboarding = async (payload: OnboardingPayload) => {
-    const baseEmail = (pendingAuthDraft?.email || 'user@example.com').trim();
+    const uid = auth.currentUser?.uid || pendingAuthDraft?.id || '';
+    if (!uid) {
+      throw new Error('Authenticated Firebase session required to complete profile setup.');
+    }
+    const baseEmail = (pendingAuthDraft?.email || auth.currentUser?.email || 'user@example.com').trim();
     const resolvedName =
       payload.name.trim() || pendingAuthDraft?.name || formatNameFromEmail(baseEmail);
     const resolvedRole = payload.targetRole || 'Full Stack Developer';
 
     const completedUser: UserProfile = {
       ...EMPTY_USER_PROFILE,
-      id: pendingAuthDraft?.id || auth.currentUser?.uid || `usr_${Date.now()}`,
+      id: uid,
       name: resolvedName,
       email: baseEmail,
-      password: pendingAuthDraft?.password,
       profession: payload.profession.trim(),
       phone: payload.phone.trim(),
       avatarUrl: payload.avatarUrl || pendingAuthDraft?.avatarUrl,
@@ -633,42 +927,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       branch: resolvedRole,
       graduationYear: '2027',
       bio: `${payload.profession.trim()} looking for ${payload.lookingFor.join(', ') || 'career growth'} in ${resolvedRole}.`,
+      lastLogin: new Date().toISOString(),
       onboardingCompleted: true,
     };
 
-    saveAccountToRegistry(completedUser);
-    saveApplicationsForAccount(getAccountKey(completedUser), []);
-    if (!safeSetLocalStorage(ACTIVE_PROFILE_KEY, JSON.stringify(completedUser))) {
-      safeSetLocalStorage(
-        ACTIVE_PROFILE_KEY,
-        JSON.stringify({
-          ...completedUser,
-          avatarUrl:
-            completedUser.avatarUrl && completedUser.avatarUrl.startsWith('data:')
-              ? undefined
-              : completedUser.avatarUrl,
-        })
-      );
-    }
-    safeSetLocalStorage(AUTH_SESSION_KEY, 'true');
-
-    if (auth.currentUser && auth.currentUser.uid === completedUser.id) {
-      try {
-        await Promise.race([
-          saveUserToFirestore(auth.currentUser.uid, completedUser),
-          new Promise<void>((resolve) => setTimeout(resolve, 4000)),
-        ]);
-      } catch {
-        // Structured Firestore error already logged by handleFirestoreError
-      }
+    if (canUseAuthenticatedFirestore(uid)) {
+      await saveUserToFirestore(uid, completedUser);
+      await hydrateUserFirestoreCollections(uid, completedUser);
     }
 
     setUser(completedUser);
-    setApplications([]);
     setVideoInterviewRole(resolvedRole);
     setResumeSkills(completedUser.skills.map((s) => s.name));
     setPendingAuthDraft(null);
     setNeedsOnboarding(false);
+    setNeedsEmailVerification(false);
     setIsSignedIn(true);
     setActiveTab('dashboard');
 
@@ -676,7 +949,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       {
         id: `notif-${Date.now()}`,
         title: 'Profile Setup Complete!',
-        message: `Welcome ${completedUser.name}! Your profile is ready.`,
+        message: `Welcome ${completedUser.name}! Your profile is synced to Firebase.`,
         time: 'Just now',
         read: false,
         type: 'system',
@@ -688,10 +961,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const cancelOnboarding = async () => {
     setPendingAuthDraft(null);
     setNeedsOnboarding(false);
+    setNeedsEmailVerification(false);
+    setUnverifiedEmail('');
     setIsSignedIn(false);
     setApplications([]);
+    setResumes([]);
+    setJobAnalyses({});
+    setInterviewHistory([]);
+    setSkillGapReports([]);
     setNotifications([]);
-    localStorage.setItem(AUTH_SESSION_KEY, 'false');
     try {
       if (auth.currentUser) {
         await firebaseSignOut(auth);
@@ -702,13 +980,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const signOut = async () => {
-    localStorage.setItem(AUTH_SESSION_KEY, 'false');
-    localStorage.removeItem(ACTIVE_PROFILE_KEY);
     setIsSignedIn(false);
     setNeedsOnboarding(false);
+    setNeedsEmailVerification(false);
+    setUnverifiedEmail('');
     setPendingAuthDraft(null);
     setUser(EMPTY_USER_PROFILE);
     setApplications([]);
+    setResumes([]);
+    setJobAnalyses({});
+    setInterviewHistory([]);
+    setSkillGapReports([]);
+    setAiRecommendations([]);
     setNotifications([]);
     setActiveTab('dashboard');
     try {
@@ -747,9 +1030,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateProfile = (updated: Partial<UserProfile>) => {
     setUser((prev) => {
       const next = { ...prev, ...updated };
-      saveAccountToRegistry(next);
-      if (auth.currentUser && next.onboardingCompleted) {
-        saveUserToFirestore(auth.currentUser.uid, next).catch(() => {});
+      if (canUseAuthenticatedFirestore(next.id) && next.onboardingCompleted) {
+        saveUserToFirestore(next.id, next).catch(() => {});
       }
       return next;
     });
@@ -766,9 +1048,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           )
         : [...prev.skills, newSkill];
       const next = { ...prev, skills: nextSkills };
-      saveAccountToRegistry(next);
-      if (auth.currentUser && next.onboardingCompleted) {
-        saveUserToFirestore(auth.currentUser.uid, next).catch(() => {});
+      if (canUseAuthenticatedFirestore(next.id) && next.onboardingCompleted) {
+        saveUserToFirestore(next.id, next).catch(() => {});
       }
       return next;
     });
@@ -780,40 +1061,160 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...prev,
         skills: prev.skills.filter((s) => s.name.toLowerCase() !== skillName.toLowerCase()),
       };
-      saveAccountToRegistry(next);
-      if (auth.currentUser && next.onboardingCompleted) {
-        saveUserToFirestore(auth.currentUser.uid, next).catch(() => {});
+      if (canUseAuthenticatedFirestore(next.id) && next.onboardingCompleted) {
+        saveUserToFirestore(next.id, next).catch(() => {});
       }
       return next;
     });
   };
 
-  const calculateMatchScore = (op: Opportunity): number => {
-    if (!user.skills || user.skills.length === 0) return 40;
-    const userSkillNames = new Set(user.skills.map((s) => s.name.toLowerCase()));
-    let matchedCount = 0;
-    op.skillsRequired.forEach((reqSkill) => {
-      const reqLower = reqSkill.toLowerCase();
-      if (
-        userSkillNames.has(reqLower) ||
-        Array.from(userSkillNames).some((s) => s.includes(reqLower) || reqLower.includes(s))
-      ) {
-        matchedCount++;
+  const uploadAndAnalyzeResume = async (options: {
+    file?: File;
+    resumeText?: string;
+    targetRole?: string;
+  }): Promise<ResumeRecord> => {
+    const uid = user.id || auth.currentUser?.uid || '';
+    const targetRole = (options.targetRole || user.targetRole || 'Software Engineer').trim();
+    const rawText = (options.resumeText || '').trim();
+    let fileName = options.file?.name || `Resume_${new Date().toISOString().split('T')[0]}.txt`;
+    let fileURL = '';
+    let storagePath = '';
+    let fileBase64 = '';
+    let mimeType = options.file?.type || 'text/plain';
+
+    if (options.file) {
+      fileBase64 = await fileToBase64(options.file);
+      if (canUseAuthenticatedFirestore(uid)) {
+        try {
+          const uploaded = await uploadResumeToStorage(uid, options.file);
+          fileURL = uploaded.fileURL;
+          storagePath = uploaded.storagePath;
+          fileName = uploaded.fileName;
+        } catch (storageErr) {
+          console.warn('Firebase Storage upload skipped/failed:', storageErr);
+        }
       }
-    });
-
-    const skillRatio =
-      op.skillsRequired.length > 0 ? matchedCount / op.skillsRequired.length : 0.5;
-    let score = Math.round(skillRatio * 70 + 20);
-
-    if (
-      op.mode === 'Remote' ||
-      user.preferredLocations.some((loc) => op.location.toLowerCase().includes(loc.toLowerCase()))
-    ) {
-      score += 10;
     }
 
-    return Math.min(98, Math.max(35, score));
+    const response = await fetch('/api/ai/resume-analysis', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        resumeText: rawText,
+        fileBase64,
+        fileName,
+        mimeType,
+        targetRole,
+      }),
+    });
+    const json = await response.json();
+    if (!response.ok || !json.success || !json.data) {
+      throw new Error(json.error || 'Resume analysis failed.');
+    }
+
+    const d = json.data;
+    const resolvedText = String(d.extractedText || rawText || '').trim();
+    const extractedSkills: string[] = Array.isArray(d.extractedSkills)
+      ? d.extractedSkills.map((s: unknown) => String(s)).filter(Boolean)
+      : [];
+    const extractedExperience: string[] = Array.isArray(d.extractedExperience)
+      ? d.extractedExperience.map((s: unknown) => String(s)).filter(Boolean)
+      : [];
+
+    const record: ResumeRecord = {
+      resumeId: sanitizeFirestoreId(`res-${Date.now()}`, 'res'),
+      uid,
+      fileName,
+      fileURL,
+      storagePath,
+      targetRole,
+      extractedText: resolvedText,
+      extractedSkills,
+      extractedExperience,
+      resumeScore: Number(d.atsScore || 0),
+      verdict: String(d.verdict || ''),
+      keyStrengths: Array.isArray(d.keyStrengths) ? d.keyStrengths.map(String) : [],
+      criticalMissingKeywords: Array.isArray(d.criticalMissingKeywords)
+        ? d.criticalMissingKeywords.map(String)
+        : [],
+      suggestions: Array.isArray(d.actionableTips) ? d.actionableTips.map(String) : [],
+      improvedSummaryDraft: String(d.improvedSummaryDraft || ''),
+      createdAt: new Date().toISOString(),
+    };
+
+    if (resolvedText) setResumeText(resolvedText);
+    if (extractedSkills.length > 0) setResumeSkills(extractedSkills);
+
+    setResumes((prev) => [record, ...prev]);
+
+    if (canUseAuthenticatedFirestore(uid)) {
+      await saveResumeToFirestore(uid, record, user);
+      updateProfile({
+        activeResumeId: record.resumeId,
+        activeResumeName: record.fileName,
+        activeResumeUrl: record.fileURL || '',
+      });
+    }
+
+    return record;
+  };
+
+  const deleteResumeRecord = async (resumeId: string) => {
+    const target = resumes.find((r) => r.resumeId === resumeId);
+    setResumes((prev) => prev.filter((r) => r.resumeId !== resumeId));
+    if (canUseAuthenticatedFirestore(user.id)) {
+      if (target?.storagePath) {
+        await deleteResumeFromStorage(target.storagePath);
+      }
+      await deleteResumeFromFirestore(user.id, resumeId);
+      if (user.activeResumeId === resumeId) {
+        updateProfile({
+          activeResumeId: '',
+          activeResumeName: '',
+          activeResumeUrl: '',
+        });
+      }
+    }
+  };
+
+  const saveCompletedInterviewSession = async (session: Omit<MockInterviewSession, 'uid'>) => {
+    const uid = user.id || auth.currentUser?.uid || '';
+    const fullSession: MockInterviewSession = {
+      ...session,
+      uid,
+      interviewId: sanitizeFirestoreId(session.interviewId || `int-${Date.now()}`, 'int'),
+      createdAt: session.createdAt || new Date().toISOString(),
+    };
+    setInterviewHistory((prev) => [fullSession, ...prev.filter((s) => s.interviewId !== fullSession.interviewId)]);
+    if (canUseAuthenticatedFirestore(uid)) {
+      await saveInterviewSessionToFirestore(uid, fullSession, user);
+    }
+  };
+
+  const saveSkillGapReportFromResult = async (result: SkillGapResult, currentSkills: string[]) => {
+    const uid = user.id || auth.currentUser?.uid || '';
+    const missingCritical = (result.missingCriticalSkills || []).map((s) => s.name);
+    const missingRecommended = (result.missingRecommendedSkills || []).map((s) => s.name);
+    const missingSkills = Array.from(new Set([...missingCritical, ...missingRecommended]));
+    const requiredSkills = Array.from(new Set([...(result.matchedSkills || []), ...missingSkills]));
+
+    const report: SkillGapReport = {
+      reportId: sanitizeFirestoreId(`sgr-${Date.now()}`, 'sgr'),
+      uid,
+      targetJobRole: result.targetRole || user.targetRole || 'Software Engineer',
+      currentSkills,
+      requiredSkills,
+      missingSkills,
+      summary: result.summary || '',
+      learningRoadmap: result.actionPlan || [],
+      readinessScore: result.readinessScore,
+      createdAt: new Date().toISOString(),
+    };
+
+    setSkillGapReports((prev) => [report, ...prev]);
+    if (canUseAuthenticatedFirestore(uid)) {
+      await saveSkillGapReportToFirestore(uid, report, user);
+    }
   };
 
   const isOpportunitySaved = (opId: string): boolean => {
@@ -824,27 +1225,89 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return applications.find((a) => a.opportunityId === opId);
   };
 
-  const saveOpportunity = (opportunity: Opportunity) => {
-    const existing = applications.find((a) => a.opportunityId === opportunity.id);
-    if (existing) {
-      return;
-    }
-
-    const newApp: ApplicationItem = {
-      id: `app-${Date.now()}`,
+  const buildApplicationSnapshot = (
+    opportunity: Opportunity,
+    status: ApplicationStatus,
+    notes: string,
+    id?: string,
+    existingAppliedDate?: string,
+    existingAppliedTimestamp?: string
+  ): ApplicationItem => {
+    const nowIso = new Date().toISOString();
+    const today = nowIso.split('T')[0];
+    return {
+      id: sanitizeFirestoreId(id || `app-${Date.now()}`, 'app'),
       opportunityId: opportunity.id,
       opportunityTitle: opportunity.title,
       company: opportunity.company,
       type: opportunity.type,
       location: opportunity.location,
       stipend: opportunity.stipend,
-      status: 'Saved',
-      appliedDate: new Date().toISOString().split('T')[0],
-      lastUpdated: new Date().toISOString().split('T')[0],
-      notes: 'Bookmarked for review and resume preparation.',
+      status,
+      appliedDate: existingAppliedDate || today,
+      appliedTimestamp:
+        status === 'Application Submitted'
+          ? existingAppliedTimestamp || nowIso
+          : existingAppliedTimestamp,
+      lastUpdated: today,
+      notes,
+      applyUrl: opportunity.applyUrl,
+      sourceName: opportunity.sourceName,
+      integrationType:
+        opportunity.integrationCapability?.integrationMode || 'external_redirect_assisted',
+      mode: opportunity.mode,
+      postedDate: opportunity.postedDate,
+      deadline: opportunity.deadline,
+      verificationStatus: opportunity.verificationStatus,
+      skillsRequired: opportunity.skillsRequired,
+      description: opportunity.description.slice(0, 2400),
+      eligibility: opportunity.eligibility,
+      experienceLevel: opportunity.experienceLevel,
     };
+  };
+
+  const syncApplicationWithBackend = async (
+    method: 'POST' | 'PATCH',
+    appItem: ApplicationItem
+  ) => {
+    try {
+      const token = await getCurrentIdToken();
+      if (!token) return;
+      const endpoint =
+        method === 'POST'
+          ? '/api/applications'
+          : `/api/applications/${encodeURIComponent(appItem.id)}`;
+      await fetch(endpoint, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(appItem),
+      });
+    } catch {
+      // Non-blocking audit/normalization check
+    }
+  };
+
+  const saveOpportunity = (opportunity: Opportunity) => {
+    const existing = applications.find((a) => a.opportunityId === opportunity.id);
+    if (existing) {
+      return;
+    }
+
+    const newApp = buildApplicationSnapshot(
+      opportunity,
+      'Saved',
+      `Bookmarked from ${opportunity.sourceName} for review and application.`
+    );
 
     setApplications((prev) => [newApp, ...prev]);
+
+    if (canUseAuthenticatedFirestore(user.id)) {
+      saveApplicationToFirestore(user.id, newApp, user).catch(() => {});
+      syncApplicationWithBackend('POST', newApp);
+    }
 
     setNotifications((prev) => [
       {
@@ -860,44 +1323,74 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ]);
   };
 
-  const applyToOpportunity = (opportunity: Opportunity, customNotes?: string) => {
-    const existingIndex = applications.findIndex((a) => a.opportunityId === opportunity.id);
+  const startApplicationWorkflow = async (opportunity: Opportunity, customNotes?: string) => {
+    const existing = applications.find((a) => a.opportunityId === opportunity.id);
+    const noteText =
+      customNotes ||
+      existing?.notes ||
+      `Application workflow started via ${opportunity.sourceName} official portal.`;
 
-    if (existingIndex >= 0) {
-      const updated = [...applications];
-      updated[existingIndex] = {
-        ...updated[existingIndex],
-        status: 'Applied',
-        appliedDate: new Date().toISOString().split('T')[0],
-        lastUpdated: new Date().toISOString().split('T')[0],
-        notes:
-          customNotes ||
-          updated[existingIndex].notes ||
-          'Application submitted with updated profile credentials.',
-      };
-      setApplications(updated);
-    } else {
-      const newApp: ApplicationItem = {
-        id: `app-${Date.now()}`,
-        opportunityId: opportunity.id,
-        opportunityTitle: opportunity.title,
-        company: opportunity.company,
-        type: opportunity.type,
-        location: opportunity.location,
-        stipend: opportunity.stipend,
-        status: 'Applied',
-        appliedDate: new Date().toISOString().split('T')[0],
-        lastUpdated: new Date().toISOString().split('T')[0],
-        notes: customNotes || 'Application submitted through वृत्ति Siddhi Career Portal.',
-      };
-      setApplications((prev) => [newApp, ...prev]);
+    const nextStatus: ApplicationStatus =
+      existing &&
+      ['Application Submitted', 'Under Review', 'Interview', 'Accepted'].includes(existing.status)
+        ? existing.status
+        : 'Application Started';
+
+    const targetApp = buildApplicationSnapshot(
+      opportunity,
+      nextStatus,
+      noteText,
+      existing?.id,
+      existing?.appliedDate,
+      existing?.appliedTimestamp
+    );
+
+    setApplications((prev) => {
+      if (existing) {
+        return prev.map((a) => (a.id === existing.id ? { ...a, ...targetApp } : a));
+      }
+      return [targetApp, ...prev];
+    });
+
+    if (canUseAuthenticatedFirestore(user.id)) {
+      await saveApplicationToFirestore(user.id, targetApp, user);
+      await syncApplicationWithBackend(existing ? 'PATCH' : 'POST', targetApp);
+    }
+  };
+
+  const confirmApplicationSubmitted = async (opportunity: Opportunity, customNotes?: string) => {
+    const existing = applications.find((a) => a.opportunityId === opportunity.id);
+    const noteText =
+      customNotes ||
+      existing?.notes ||
+      `Submitted manually on ${opportunity.company} official portal (${opportunity.sourceName}).`;
+
+    const targetApp = buildApplicationSnapshot(
+      opportunity,
+      'Application Submitted',
+      noteText,
+      existing?.id,
+      existing?.appliedDate,
+      new Date().toISOString()
+    );
+
+    setApplications((prev) => {
+      if (existing) {
+        return prev.map((a) => (a.id === existing.id ? { ...a, ...targetApp } : a));
+      }
+      return [targetApp, ...prev];
+    });
+
+    if (canUseAuthenticatedFirestore(user.id)) {
+      await saveApplicationToFirestore(user.id, targetApp, user);
+      await syncApplicationWithBackend(existing ? 'PATCH' : 'POST', targetApp);
     }
 
     setNotifications((prev) => [
       {
         id: `notif-${Date.now()}`,
-        title: 'Application Submitted!',
-        message: `You applied for ${opportunity.title} at ${opportunity.company}. Track your progress on the dashboard.`,
+        title: 'Application Submitted & Tracked!',
+        message: `Confirmed submission for ${opportunity.title} at ${opportunity.company}.`,
         time: 'Just now',
         read: false,
         type: 'application',
@@ -907,49 +1400,87 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ]);
   };
 
+  const applyToOpportunity = (opportunity: Opportunity, customNotes?: string) => {
+    confirmApplicationSubmitted(opportunity, customNotes).catch(() => {});
+  };
+
   const updateApplicationStatus = (
     appId: string,
     status: ApplicationStatus,
     notes?: string,
     interviewDate?: string
   ) => {
+    const normalizedStatus = normalizeApplicationStatus(status);
+    let updatedItem: ApplicationItem | null = null;
     setApplications((prev) =>
       prev.map((app) => {
         if (app.id === appId) {
-          return {
+          updatedItem = {
             ...app,
-            status,
+            status: normalizedStatus,
+            appliedTimestamp:
+              normalizedStatus === 'Application Submitted'
+                ? app.appliedTimestamp || new Date().toISOString()
+                : app.appliedTimestamp,
             notes: notes !== undefined ? notes : app.notes,
             interviewDate: interviewDate !== undefined ? interviewDate : app.interviewDate,
             lastUpdated: new Date().toISOString().split('T')[0],
           };
+          return updatedItem;
         }
         return app;
       })
     );
+
+    if (updatedItem && canUseAuthenticatedFirestore(user.id)) {
+      saveApplicationToFirestore(user.id, updatedItem, user).catch(() => {});
+      syncApplicationWithBackend('PATCH', updatedItem);
+    }
   };
 
   const deleteApplication = (appId: string) => {
     setApplications((prev) => prev.filter((a) => a.id !== appId));
+    if (canUseAuthenticatedFirestore(user.id)) {
+      deleteApplicationFromFirestore(user.id, appId).catch(() => {});
+    }
   };
 
   const toggleEnrollResource = (resId: string) => {
+    let changed: LearningResource | null = null;
     setLearningResources((prev) =>
       prev.map((res) => {
         if (res.id === resId) {
           const nextEnrolled = !res.enrolled;
-          return {
+          changed = {
             ...res,
             enrolled: nextEnrolled,
             completed: nextEnrolled ? res.completed : false,
           };
+          return changed;
         }
         return res;
       })
     );
+    if (changed && canUseAuthenticatedFirestore(user.id)) {
+      const target = changed as LearningResource;
+      saveLearningProgressToFirestore(
+        user.id,
+        {
+          progressId: sanitizeFirestoreId(target.id, 'lr'),
+          uid: user.id,
+          resourceId: target.id,
+          title: target.title,
+          skillCovered: target.skillCovered,
+          enrolled: target.enrolled,
+          completed: target.completed,
+        },
+        user
+      ).catch(() => {});
+    }
   };
 
   const toggleCompleteResource = (resId: string) => {
+    let changed: LearningResource | null = null;
     setLearningResources((prev) =>
       prev.map((res) => {
         if (res.id === resId) {
@@ -973,15 +1504,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...n,
             ]);
           }
-          return {
+          changed = {
             ...res,
             enrolled: true,
             completed: nextCompleted,
           };
+          return changed;
         }
         return res;
       })
     );
+    if (changed && canUseAuthenticatedFirestore(user.id)) {
+      const target = changed as LearningResource;
+      saveLearningProgressToFirestore(
+        user.id,
+        {
+          progressId: sanitizeFirestoreId(target.id, 'lr'),
+          uid: user.id,
+          resourceId: target.id,
+          title: target.title,
+          skillCovered: target.skillCovered,
+          enrolled: target.enrolled,
+          completed: target.completed,
+        },
+        user
+      ).catch(() => {});
+    }
   };
 
   const markNotificationRead = (id: string) => {
@@ -1005,13 +1553,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
   };
 
-  // Keep real-time deadline, course progress, and role match notifications updated live
   useEffect(() => {
     if (!isSignedIn) return;
 
     const liveItems: NotificationItem[] = [];
 
-    // 1. Live Application Deadline / Interview Notification
     const activeApps = applications.filter((a) => a.status !== 'Rejected');
     if (activeApps.length > 0) {
       const appsWithDeadlines = activeApps
@@ -1020,21 +1566,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           op: opportunities.find((o) => o.id === app.opportunityId),
         }))
         .sort((a, b) => {
-          const da = a.op?.deadline || '9999-12-31';
-          const db = b.op?.deadline || '9999-12-31';
+          const da = a.op?.deadline || a.app.deadline || '9999-12-31';
+          const db = b.op?.deadline || b.app.deadline || '9999-12-31';
           return da.localeCompare(db);
         });
 
       const primary = appsWithDeadlines[0];
-      const deadlineText = primary.op?.deadline
-        ? `Deadline: ${primary.op.deadline}.`
+      const knownDeadline = primary.op?.deadline || primary.app.deadline;
+      const deadlineText = knownDeadline
+        ? `Deadline: ${knownDeadline}.`
         : 'Review your application status.';
       const deadlineId = `live-deadline-${primary.app.opportunityId}-${primary.app.status}`;
       liveItems.push({
         id: deadlineId,
         title:
           primary.app.status === 'Saved'
-            ? 'Application Deadline Approaching'
+            ? 'Saved Role Tracker Update'
             : 'Applied Role Deadline & Status',
         message: `${primary.app.opportunityTitle} at ${primary.app.company} (${primary.app.status}) — ${deadlineText}`,
         time: 'Live update',
@@ -1044,7 +1591,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     }
 
-    // 2. Live Course Completion Percentage Notification
     const enrolledList = learningResources.filter((r) => r.enrolled || r.completed);
     const completedCount = learningResources.filter((r) => r.completed).length;
     const denominator = enrolledList.length > 0 ? enrolledList.length : learningResources.length;
@@ -1066,7 +1612,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       targetTab: 'learning',
     });
 
-    // 3. Real-Time Top Matching Opportunity News
     const appliedIds = new Set(applications.map((a) => a.opportunityId));
     const bestUnapplied = [...opportunities]
       .filter((o) => !appliedIds.has(o.id))
@@ -1075,10 +1620,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (bestUnapplied) {
       const oppId = `live-match-${bestUnapplied.op.id}-${bestUnapplied.score}`;
+      const deadlineClause = bestUnapplied.op.deadline
+        ? `Apply by ${bestUnapplied.op.deadline}`
+        : `Source: ${bestUnapplied.op.sourceName}`;
       liveItems.push({
         id: oppId,
-        title: `New ${bestUnapplied.score}% Skill Match`,
-        message: `${bestUnapplied.op.company} is hiring for ${bestUnapplied.op.title} (Apply by ${bestUnapplied.op.deadline}).`,
+        title: `Live ${bestUnapplied.score}% Skill Match`,
+        message: `${bestUnapplied.op.company} is hiring for ${bestUnapplied.op.title} (${deadlineClause}).`,
         time: 'Live feed',
         read: Boolean(readNotificationIds[oppId]),
         type: 'opportunity',
@@ -1090,7 +1638,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const eventItems = prev.filter((item) => !item.id.startsWith('live-'));
       return [...liveItems, ...eventItems].slice(0, 12);
     });
-  }, [isSignedIn, applications, learningResources, user.skills, opportunities, readNotificationIds]);
+  }, [
+    isSignedIn,
+    applications,
+    learningResources,
+    user.skills,
+    opportunities,
+    readNotificationIds,
+    calculateMatchScore,
+  ]);
 
   return (
     <AppContext.Provider
@@ -1100,13 +1656,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addSkill,
         removeSkill,
         opportunities,
+        jobsLoading,
+        jobsError,
+        jobSources,
+        jobsFetchedAt,
+        refreshJobs,
+        aiRecommendations,
+        aiRecsLoading,
+        fetchAiRecommendations,
+        jobAnalyses,
+        jobAnalysisLoadingId,
+        analyzeJobCompatibility,
+        verifyJobAvailability,
         applications,
         saveOpportunity,
+        startApplicationWorkflow,
+        confirmApplicationSubmitted,
         applyToOpportunity,
         updateApplicationStatus,
         deleteApplication,
         isOpportunitySaved,
         getOpportunityApplication,
+        resumes,
+        uploadAndAnalyzeResume,
+        deleteResumeRecord,
+        interviewHistory,
+        saveCompletedInterviewSession,
+        skillGapReports,
+        saveSkillGapReportFromResult,
         learningResources,
         toggleEnrollResource,
         toggleCompleteResource,
@@ -1130,10 +1707,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         calculateMatchScore,
         isSignedIn,
         needsOnboarding,
+        needsEmailVerification,
+        unverifiedEmail,
         pendingAuthDraft,
         authLoading,
         authenticateWithEmailPassword,
         signInWithGoogle,
+        checkEmailVerificationStatus,
+        resendVerificationEmail,
         completeOnboarding,
         cancelOnboarding,
         signOut,
